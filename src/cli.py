@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from src.db import store
+from src.server.harnesses import HARNESS_CATALOG, connect_harness, list_harnesses
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,12 @@ def python_cmd():
 def up(args):
     load_env()
     RUNTIME.mkdir(exist_ok=True)
+    if getattr(args, "strategy", None):
+        os.environ["REPLY_STRATEGY"] = args.strategy
+    if getattr(args, "proxy", None):
+        os.environ["UPSTREAM_URL"] = args.proxy
+    if getattr(args, "proxy_key", None):
+        os.environ["UPSTREAM_API_KEY"] = args.proxy_key
     if status_running():
         print_start(URL_FILE.read_text().strip())
         return 0
@@ -74,6 +81,12 @@ def up(args):
 def serve(args):
     load_env()
     RUNTIME.mkdir(exist_ok=True)
+    if getattr(args, "strategy", None):
+        os.environ["REPLY_STRATEGY"] = args.strategy
+    if getattr(args, "proxy", None):
+        os.environ["UPSTREAM_URL"] = args.proxy
+    if getattr(args, "proxy_key", None):
+        os.environ["UPSTREAM_API_KEY"] = args.proxy_key
     env = os.environ
     host = env.get("HOST", "127.0.0.1")
     port = free_port(host, int(env.get("PORT", "8787")))
@@ -221,90 +234,75 @@ def connect(args):
     load_env()
     url = URL_FILE.read_text().strip() if URL_FILE.exists() else f'http://{os.environ.get("HOST", "127.0.0.1")}:{os.environ.get("PORT", "8787")}'
     target = getattr(args, "client", None)
-    if target == "pi":
-        return setup_pi(url)
-    if target == "codex":
-        return setup_codex(url)
-    if target == "claude":
-        return setup_claude(url)
-    if target == "all":
-        setup_codex(url)
-        setup_pi(url)
-        setup_claude(url)
+    if not target or target == "list":
+        for item in list_harnesses(url):
+            status_tag = "installed" if item["installed"] is True else ("missing" if item["installed"] is False else "sdk/ide")
+            print(f'[{item["id"]:13s}] {item["name"]:26s} ({status_tag}) -> {item["command"]}')
         return 0
-    print_start(url)
+    if target == "all":
+        for hid in ("codex", "pi", "continue"):
+            store.ensure_default_api_key(hid)
+            res = connect_harness(hid, url, hid)
+            if res and res.get("configured_path"):
+                print(f'Configured {res["name"]} in {res["configured_path"]}')
+        print_start(url)
+        return 0
+    store.ensure_default_api_key(target)
+    res = connect_harness(target, url, target)
+    if not res:
+        print(f"Unknown client: {target}", file=sys.stderr)
+        return 1
+    if res.get("configured_path"):
+        print(f'Configured {res["name"]} in {res["configured_path"]}')
+    print(f'Launch {res["name"]}: {res["command"]}')
     return 0
 
 
-def setup_claude(url):
-    key_name = store.ensure_default_api_key("claude")
-    root = url.rstrip("/")
-    print(f'Run Claude Code with: ANTHROPIC_BASE_URL="{root}" ANTHROPIC_AUTH_TOKEN="{key_name}" ANTHROPIC_API_KEY="{key_name}" claude')
-    return 0
-
-
-def setup_codex(url):
-    key_name = store.ensure_default_api_key("codex")
-    v1 = base_url(url.rstrip("/"))
-    cfg_path = Path.home() / ".codex" / "config.toml"
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    text = cfg_path.read_text(encoding="utf-8", errors="replace") if cfg_path.exists() else ""
-    block = f'\n[model_providers.fakellm]\nname = "FakeLLM"\nbase_url = "{v1}"\nwire_api = "responses"\n'
-    if "[model_providers.fakellm]" not in text:
-        text = text.rstrip() + "\n" + block
-        cfg_path.write_text(text, encoding="utf-8")
-    print(f"Configured [model_providers.fakellm] in {cfg_path} (key: {key_name})")
-    print("Run Codex with: codex -c model_provider=fakellm")
-    return 0
-
-
-def setup_pi(url):
-    import re as _re
-
-    key_name = store.ensure_default_api_key("pi")
-    v1 = base_url(url.rstrip("/"))
-    models_path = Path.home() / ".pi" / "agent" / "models.json"
-    models_path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"providers": {}}
-    if models_path.exists():
-        raw = models_path.read_text(encoding="utf-8", errors="replace")
-        cleaned = _re.sub(r"^\s*//.*$", "", raw, flags=_re.MULTILINE).strip()
-        try:
-            parsed = json.loads(cleaned or "{}")
-            if isinstance(parsed, dict):
-                data = parsed
-        except Exception:
-            pass
-    providers = data.setdefault("providers", {})
-    providers["fakellm"] = {
-        "baseUrl": v1,
-        "apiKey": key_name,
-        "api": "openai-completions",
-        "models": [
-            {"id": "fake-model", "name": "FakeLLM Capture"},
-            {"id": "gpt-4o", "name": "FakeLLM GPT-4o"},
-            {"id": "claude-sonnet-4-20250514", "name": "FakeLLM Claude Sonnet"},
-        ],
-    }
-    models_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Configured 'fakellm' provider in {models_path}")
-    print("Run Pi Agent with: pi --provider fakellm --model fake-model")
+def export(args):
+    rows = store.history(
+        limit=args.limit,
+        key=args.key,
+        provider=args.provider,
+        model=args.model,
+        session_id=args.session,
+    )
+    lines = [json.dumps(r, ensure_ascii=False) for r in reversed(rows)]
+    payload = "\n".join(lines) + ("\n" if lines else "")
+    if args.output:
+        Path(args.output).write_text(payload, encoding="utf-8")
+        print(f"Exported {len(lines)} captures to {args.output}")
+    else:
+        sys.stdout.write(payload)
     return 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="run.sh", add_help=False)
     sub = parser.add_subparsers(dest="cmd")
-    sub.add_parser("serve")
-    sub.add_parser("up")
+    srv_p = sub.add_parser("serve")
+    srv_p.add_argument("--strategy")
+    srv_p.add_argument("--proxy")
+    srv_p.add_argument("--proxy-key")
+    up_p = sub.add_parser("up")
+    up_p.add_argument("--strategy")
+    up_p.add_argument("--proxy")
+    up_p.add_argument("--proxy-key")
     sub.add_parser("down")
     sub.add_parser("status")
     sub.add_parser("dashboard")
+    harness_ids = ["all", "list"] + [h["id"] for h in HARNESS_CATALOG]
     conn_p = sub.add_parser("connect")
-    conn_p.add_argument("client", nargs="?", choices=["all", "pi", "codex", "claude"])
+    conn_p.add_argument("client", nargs="?", choices=harness_ids)
+    exp_p = sub.add_parser("export")
+    exp_p.add_argument("--key")
+    exp_p.add_argument("--provider", choices=["openai", "anthropic", "google"])
+    exp_p.add_argument("--model")
+    exp_p.add_argument("--session")
+    exp_p.add_argument("--limit", type=int, default=500)
+    exp_p.add_argument("-o", "--output")
     h = sub.add_parser("history")
     h.add_argument("--key")
-    h.add_argument("--provider", choices=["openai", "anthropic"])
+    h.add_argument("--provider", choices=["openai", "anthropic", "google"])
     h.add_argument("--model")
     h.add_argument("--session")
     h.add_argument("--stream", action="store_true")
@@ -333,20 +331,21 @@ def print_help():
     print("""Usage: ./run.sh [command]
 
 Commands:
-  ./run.sh
-  up
+  ./run.sh [--strategy hello|echo|schema_stub|tool_loop] [--proxy <upstream_url>]
+  up [--strategy <name>] [--proxy <upstream_url>] [--proxy-key <key>]
   down
   status
-  history [--key name] [--provider openai|anthropic] [--model id] [--session id] [--stream] [--contains text] [--since time] [--limit n]
+  history [--key name] [--provider openai|anthropic|google] [--model id] [--session id] [--stream] [--contains text] [--since time] [--limit n]
+  export [--key name] [--provider openai|anthropic|google] [--model id] [--session id] [--limit n] [-o file.jsonl]
   api-key gen <name>
   api-key list
   api-key rename <original-name> <new-name>
   api-key delete <name>
   dashboard
-  connect [all|claude|codex|pi]
+  connect [list|all|claude|codex|pi|aider|opencode|goose|gemini|openclaw|continue|cline|cursor|openai-sdk|anthropic-sdk]
   help
 
-API keys are for this capture server. They are accepted by OpenAI and Anthropic compatible endpoints as bearer tokens.
+API keys are for this capture server. They are accepted by OpenAI, Anthropic, and Google Gemini compatible endpoints.
 Run ./run.sh with no arguments for a foreground server. Run ./run.sh up for a background server.""")
 
 

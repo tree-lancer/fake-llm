@@ -18,6 +18,8 @@ DEFAULT_MODELS = (
     {"id": "claude-sonnet-4-20250514", "owned_by": "anthropic", "display_name": "Claude Sonnet 4"},
     {"id": "claude-3-7-sonnet-20250219", "owned_by": "anthropic", "display_name": "Claude 3.7 Sonnet"},
     {"id": "claude-3-5-haiku-20241022", "owned_by": "anthropic", "display_name": "Claude 3.5 Haiku"},
+    {"id": "gemini-2.5-pro", "owned_by": "google", "display_name": "Gemini 2.5 Pro"},
+    {"id": "gemini-2.5-flash", "owned_by": "google", "display_name": "Gemini 2.5 Flash"},
     {"id": "fake-model", "owned_by": "fakellm", "display_name": "FakeLLM Default Model"},
 )
 
@@ -44,13 +46,17 @@ def estimate_payload_tokens(payload):
     if not isinstance(payload, dict):
         return estimate_text_tokens(str(payload or ""))
     total = 0
-    for key in ("system", "instructions"):
+    for key in ("system", "instructions", "systemInstruction"):
         if payload.get(key):
             total += estimate_text_tokens(payload[key]) + 4
     messages = payload.get("messages")
     if isinstance(messages, list):
         for msg in messages:
             total += 4 + estimate_text_tokens(msg)
+    contents = payload.get("contents")
+    if isinstance(contents, list):
+        for item in contents:
+            total += 4 + estimate_text_tokens(item)
     inp = payload.get("input")
     if inp:
         total += 4 + estimate_text_tokens(inp)
@@ -123,7 +129,10 @@ def _conversation_seed(payload):
         if isinstance(inp, list) and inp:
             return json.dumps(inp[0], ensure_ascii=False, sort_keys=True)
         return str(inp)
-    for key in ("system", "instructions"):
+    contents = payload.get("contents")
+    if isinstance(contents, list) and contents:
+        return json.dumps(contents[0], ensure_ascii=False, sort_keys=True)
+    for key in ("system", "instructions", "systemInstruction"):
         if payload.get(key):
             return json.dumps(payload[key], ensure_ascii=False, sort_keys=True)
     return ""

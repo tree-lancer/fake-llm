@@ -83,16 +83,35 @@ Pi Agent resolves custom endpoints through `~/.pi/agent/models.json`.
 pi --provider fakellm --model fake-model
 ```
 
-#### D. Generic OpenAI / Anthropic SDKs, Cursor, Continue, cURL
+#### D. Open-Ecosystem Harnesses (Aider, OpenCode, Goose, Gemini CLI, OpenClaw, Continue, Cline, Cursor, SDKs)
 
-- **OpenAI Chat / Responses Compatible**:
-  - Base URL: `http://127.0.0.1:8787/v1`
-  - API Key: `local` (or any string you want displayed as the capture tag, e.g. `cursor`)
-- **Anthropic Messages Compatible**:
-  - Base URL: `http://127.0.0.1:8787`
-  - API Key: `local`
-- **Per-Request Reply Strategy Override**:
-  - Pass header `X-Reply-Strategy: echo` (or `hello`, `schema_stub`) or body `"metadata": {"reply_strategy": "echo"}` to switch behavior per call.
+Run `./run.sh connect list` or open the **Harnesses** tab in `/dashboard` to view ready-to-copy commands and local installation status for all 13 cataloged harnesses:
+
+| Harness ID | Name | Protocol | One-Line Launch / Config |
+| :--- | :--- | :--- | :--- |
+| `claude` | Claude Code | Anthropic `/v1/messages` | `ANTHROPIC_BASE_URL="http://127.0.0.1:8787" ANTHROPIC_AUTH_TOKEN="claude" ANTHROPIC_API_KEY="claude" claude` |
+| `codex` | OpenAI Codex CLI | OpenAI `/v1/responses` | `./run.sh connect codex && codex -c model_provider=fakellm` |
+| `pi` | Pi Coding Agent | OpenAI `/v1/chat/completions` | `./run.sh connect pi && pi --provider fakellm --model fake-model` |
+| `aider` | Aider | OpenAI `/v1/chat/completions` | `OPENAI_API_BASE="http://127.0.0.1:8787/v1" OPENAI_API_KEY="aider" aider --model openai/gpt-4o` |
+| `opencode` | OpenCode | OpenAI `/v1/chat/completions` | `OPENAI_BASE_URL="http://127.0.0.1:8787/v1" OPENAI_API_KEY="opencode" opencode` |
+| `goose` | Block Goose | OpenAI `/v1/chat/completions` | `GOOSE_PROVIDER="openai" OPENAI_HOST="http://127.0.0.1:8787" OPENAI_API_KEY="goose" goose` |
+| `gemini` | Google Gemini CLI | Google `/v1beta/models/*:generateContent` | `GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:8787" GEMINI_API_KEY="gemini" gemini` |
+| `openclaw` | OpenClaw | OpenAI / Anthropic | `OPENAI_BASE_URL="http://127.0.0.1:8787/v1" OPENAI_API_KEY="openclaw" openclaw` |
+| `continue` | Continue.dev | OpenAI `/v1/chat/completions` | `./run.sh connect continue` (patches `~/.continue/config.json`) |
+| `cline` | Cline / Roo Code | OpenAI / Anthropic | Provider: `OpenAI Compatible`, Base URL: `http://127.0.0.1:8787/v1`, API Key: `cline` |
+| `cursor` | Cursor | OpenAI `/v1/chat/completions` | Override OpenAI Base URL: `http://127.0.0.1:8787/v1`, API Key: `cursor` |
+| `openai-sdk` | OpenAI SDKs | OpenAI Chat & Responses | `OPENAI_BASE_URL="http://127.0.0.1:8787/v1" OPENAI_API_KEY="sdk"` |
+| `anthropic-sdk` | Anthropic SDKs | Anthropic `/v1/messages` | `ANTHROPIC_BASE_URL="http://127.0.0.1:8787" ANTHROPIC_API_KEY="sdk"` |
+
+#### E. Reply Strategies & Transparent Recording Proxy Mode
+
+- **Reply Strategies (`REPLY_STRATEGY` or `--strategy` or `X-Reply-Strategy` header)**:
+  - `hello` (default): Returns `"Hello! How can I help you today?"`
+  - `echo`: Echoes back the extracted user prompt.
+  - `schema_stub`: Generates deterministic JSON matching `response_format`, `text.format`, or forced `tool_choice` schemas.
+  - `tool_loop`: Autonomous multi-turn tool-call sandbox! When tools are declared and the last message is not a tool result, automatically emits a schema-valid `tool_use` / `tool_calls` / `function_call` / `functionCall` for the first tool; once the agent returns the `tool_result`, replies with `"Tool execution verified: ..."`.
+- **Transparent Recording Proxy (`UPSTREAM_URL` or `--proxy` or `X-Upstream-Url` header)**:
+  - Forwards requests to real upstream providers (`OPENAI_UPSTREAM_URL`, `ANTHROPIC_UPSTREAM_URL`, `GEMINI_UPSTREAM_URL`, or unified `UPSTREAM_URL`), streams SSE chunks back to the client in real time, and reconstructs the full assistant message + tool calls + token usage into SQLite.
 
 ---
 
@@ -100,17 +119,20 @@ pi --provider fakellm --model fake-model
 
 ### Directory Layout
 
-- `run.sh` / `src/cli.py`: CLI entrypoint (`up`, `down`, `status`, `connect`, `dashboard`, `history`, `api-key`). Zero third-party Python dependencies (runs on Python 3.11+ stdlib).
+- `run.sh` / `src/cli.py`: CLI entrypoint (`up`, `down`, `status`, `connect`, `dashboard`, `history`, `export`, `api-key`). Zero third-party Python dependencies (runs on Python 3.11+ stdlib).
 - `src/server/app.py`: `ThreadingHTTPServer` handling:
   - OpenAI: `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`
   - Anthropic: `POST /v1/messages`, `POST /v1/messages/count_tokens`
-  - Inspector REST API: `GET /api/captures`, `GET /api/captures/{id}`, `DELETE /api/captures`
+  - Google Gemini: `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent`
+  - Inspector & Ecosystem REST API: `GET /api/captures`, `GET /api/captures/{id}`, `DELETE /api/captures`, `GET /api/harnesses`, `GET /api/export`
   - Web UI: `GET /` and `GET /dashboard`
-- `src/server/protocol.py`: Dynamic ID generation (`chatcmpl_`, `resp_`, `msg_`, `toolu_`, `call_`), CJK-aware token estimation, and automatic multi-turn `session_id` derivation & JSON sanitization.
-- `src/server/inspector.py`: Canonical protocol deconstruction (extracting `system` blocks, `tools` schemas & token budgets, conversation `timeline`, sampling `params`, turn-over-turn `diff_captures`, and reproducible `curl` generation).
-- `src/dashboard/view.py`: Server-rendered Inspector Dashboard.
+- `src/server/protocol.py`: Dynamic ID generation (`chatcmpl_`, `resp_`, `msg_`, `toolu_`, `call_`, `gem_`), CJK-aware token estimation, and automatic multi-turn `session_id` derivation & JSON sanitization.
+- `src/server/inspector.py`: Canonical protocol deconstruction (extracting `system` / `instructions` / `systemInstruction` blocks, `tools` schemas & token budgets, conversation `timeline`, sampling `params`, turn-over-turn `diff_captures`, and reproducible `curl` generation).
+- `src/server/harnesses.py`: Extensible catalog of 13+ AI coding harnesses with binary detection and non-destructive config patchers.
+- `src/server/proxy.py`: Transparent MITM recording proxy with real-time SSE streaming relay and transcript reassembly.
+- `src/dashboard/view.py`: Server-rendered 1990s Retro Inspector Dashboard.
 - `src/db/store.py`: SQLite WAL storage (`data/capture.sqlite`) with automatic non-destructive schema migration (`ensure_capture_columns`).
-- `src/reply-strategy/`: Pluggable mock strategies (`hello.py`, `echo.py`, `schema_stub.py`).
+- `src/reply-strategy/`: Pluggable mock strategies (`hello.py`, `echo.py`, `schema_stub.py`, `tool_loop.py`).
 
 ### Hard UI Constraint: 1990s Retro Aesthetic Only
 

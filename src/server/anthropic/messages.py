@@ -41,12 +41,33 @@ def response(payload, text, *, message_id=None, tool_use_id=None):
     tool_choice = payload.get("tool_choice") or {}
     tools = payload.get("tools") or []
     chosen = tool_choice.get("name") if tool_choice.get("type") == "tool" else None
+    try:
+        parsed = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("__fakellm_tool_call__"), dict):
+        spec = parsed["__fakellm_tool_call__"]
+        chosen = str(spec.get("name") or "tool")
+        tool_input = spec.get("arguments") if isinstance(spec.get("arguments"), dict) else {}
+        return {
+            "id": message_id,
+            "type": "message",
+            "role": "assistant",
+            "model": payload.get("model", "fake-model"),
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": tool_use_id or make_id("toolu"),
+                    "name": chosen,
+                    "input": tool_input,
+                }
+            ],
+            "stop_reason": "tool_use",
+            "stop_sequence": None,
+            "usage": usage,
+        }
     if chosen and any(tool.get("name") == chosen for tool in tools):
-        try:
-            tool_input = json.loads(text)
-        except (TypeError, json.JSONDecodeError):
-            tool_input = None
-        if isinstance(tool_input, dict):
+        if isinstance(parsed, dict):
             return {
                 "id": message_id,
                 "type": "message",
@@ -57,7 +78,7 @@ def response(payload, text, *, message_id=None, tool_use_id=None):
                         "type": "tool_use",
                         "id": tool_use_id or make_id("toolu"),
                         "name": chosen,
-                        "input": tool_input,
+                        "input": parsed,
                     }
                 ],
                 "stop_reason": "tool_use",

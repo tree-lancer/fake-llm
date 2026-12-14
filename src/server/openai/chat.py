@@ -24,6 +24,21 @@ def extract_message(payload):
 
 
 def _forced_tool_call(payload, text):
+    try:
+        parsed = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("__fakellm_tool_call__"), dict):
+        spec = parsed["__fakellm_tool_call__"]
+        args = spec.get("arguments") if isinstance(spec.get("arguments"), dict) else {}
+        return {
+            "id": make_id("call"),
+            "type": "function",
+            "function": {
+                "name": str(spec.get("name") or "tool"),
+                "arguments": json.dumps(args, ensure_ascii=False),
+            },
+        }
     tool_choice = payload.get("tool_choice")
     tools = payload.get("tools") or []
     chosen_name = None
@@ -35,13 +50,7 @@ def _forced_tool_call(payload, text):
         isinstance(t, dict) and (t.get("function") or {}).get("name") == chosen_name
         for t in tools
     )
-    if not matched:
-        return None
-    try:
-        parsed = json.loads(text)
-    except (TypeError, json.JSONDecodeError):
-        return None
-    if not isinstance(parsed, dict):
+    if not matched or not isinstance(parsed, dict):
         return None
     return {
         "id": make_id("call"),

@@ -284,6 +284,126 @@ class StructuredRepliesTest(unittest.TestCase):
                 self.assertLessEqual(len(cleaned_sid), 28)
                 self.assertNotIn("{", cleaned_sid)
 
+    def test_tool_loop_strategy_across_all_protocols(self):
+        strat = load_strategy("tool_loop")
+        # 1. Anthropic Messages Turn 1 (Tool Use) & Turn 2 (Tool Result -> Final Answer)
+        anth_t1 = {
+            "model": "claude-sonnet-4-20250514",
+            "tools": [{"name": "read_file", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}],
+            "messages": [{"role": "user", "content": "Read README"}],
+        }
+        r1 = strat.reply(None, "Read README", {"endpoint": "messages", "payload": anth_t1})
+        msg1 = anthropic_messages.response(anth_t1, r1)
+        self.assertEqual(msg1["stop_reason"], "tool_use")
+        self.assertEqual(msg1["content"][0]["type"], "tool_use")
+        self.assertEqual(msg1["content"][0]["name"], "read_file")
+        self.assertEqual(msg1["content"][0]["input"], {"path": "example"})
+
+        anth_t2 = {
+            **anth_t1,
+            "messages": [
+                {"role": "user", "content": "Read README"},
+                {"role": "assistant", "content": msg1["content"]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": msg1["content"][0]["id"], "content": "file contents here"}]},
+            ],
+        }
+        r2 = strat.reply(None, "", {"endpoint": "messages", "payload": anth_t2})
+        msg2 = anthropic_messages.response(anth_t2, r2)
+        self.assertEqual(msg2["stop_reason"], "end_turn")
+        self.assertIn("Tool execution verified: file contents here", msg2["content"][0]["text"])
+
+        # 2. OpenAI Responses Turn 1 (function_call) & Streaming
+        resp_t1 = {
+            "model": "gpt-4o",
+            "tools": [{"type": "function", "name": "exec_cmd", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}}],
+            "input": [{"role": "user", "content": "run pwd"}],
+        }
+        rr1 = strat.reply(None, "run pwd", {"endpoint": "responses", "payload": resp_t1})
+        ro1 = openai_responses.response(resp_t1, rr1)
+        self.assertEqual(ro1["output"][0]["type"], "function_call")
+        self.assertEqual(ro1["output"][0]["name"], "exec_cmd")
+        ev_names = [e for e, _ in openai_responses.stream_events(resp_t1, rr1, full_response=ro1)]
+        self.assertIn("response.function_call_arguments.delta", ev_names)
+        self.assertIn("response.function_call_arguments.done", ev_names)
+
+    def test_gemini_protocol_and_transparent_proxy_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proxy_db = f"{tmp}/proxy.sqlite"
+
+            class MockUpstreamHandler(Handler):
+                def do_POST(self):
+                    raw = self.rfile.read(int(self.headers.get("content-length", "0") or "0")).decode("utf-8", "replace")
+                    pl = json.loads(raw or "{}")
+                    events = openai_chat.stream_events(pl, openai_chat.extract_message(pl))
+                    self.send_sse(events, done=True, request_id="req_up")
+
+            upstream_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockUpstreamHandler)
+            up_host, up_port = upstream_srv.server_address
+            threading.Thread(target=upstream_srv.serve_forever, daemon=True).start()
+
+            with patch.dict("os.environ", {"DB_PATH": proxy_db, "REPLY_STRATEGY": "hello"}):
+                proxy_srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                pr_host, pr_port = proxy_srv.server_address
+                threading.Thread(target=proxy_srv.serve_forever, daemon=True).start()
+                try:
+                    # 1. Native Google Gemini generateContent
+                    gem_payload = {
+                        "systemInstruction": {"parts": [{"text": "Be concise"}]},
+                        "tools": [{"functionDeclarations": [{"name": "search", "description": "Search web", "parameters": {"type": "object"}}]}],
+                        "contents": [{"role": "user", "parts": [{"text": "Hello Gemini"}]}],
+                    }
+                    gem_req = urllib.request.Request(
+                        f"http://{pr_host}:{pr_port}/v1beta/models/gemini-2.5-pro:generateContent",
+                        data=json.dumps(gem_payload).encode("utf-8"),
+                        headers={"x-goog-api-key": "gemini-cli", "Content-Type": "application/json", "X-Reply-Strategy": "echo"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(gem_req, timeout=5) as resp:
+                        gem_body = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(gem_body["candidates"][0]["content"]["parts"][0]["text"], "Hello Gemini")
+                        self.assertGreater(gem_body["usageMetadata"]["totalTokenCount"], 0)
+
+                    # 2. Transparent Proxy via X-Upstream-Url (streaming SSE)
+                    proxy_req = urllib.request.Request(
+                        f"http://{pr_host}:{pr_port}/v1/chat/completions",
+                        data=json.dumps({"model": "gpt-4o", "stream": True, "messages": [{"role": "user", "content": "proxied stream text"}]}).encode("utf-8"),
+                        headers={
+                            "Authorization": "Bearer proxy-test",
+                            "Content-Type": "application/json",
+                            "X-Upstream-Url": f"http://{up_host}:{up_port}/v1",
+                            "X-Upstream-Key": "upstream-secret",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(proxy_req, timeout=5) as resp:
+                        sse_raw = resp.read().decode("utf-8")
+                        self.assertIn("data: [DONE]", sse_raw)
+
+                    # Verify proxy recorded the reassembled stream in proxy_db
+                    with urllib.request.urlopen(f"http://{pr_host}:{pr_port}/api/captures", timeout=5) as resp:
+                        caps = json.loads(resp.read().decode("utf-8"))["captures"]
+                        self.assertEqual(len(caps), 2)
+                        self.assertTrue(caps[0]["strategy"].startswith("proxy:"))
+                        resp_saved = json.loads(caps[0]["response_body"])
+                        self.assertEqual(resp_saved["choices"][0]["message"]["content"], "proxied stream text")
+
+                    # 3. Harnesses API & Dashboard tab & JSONL export
+                    with urllib.request.urlopen(f"http://{pr_host}:{pr_port}/api/harnesses", timeout=5) as resp:
+                        harnesses = json.loads(resp.read().decode("utf-8"))["harnesses"]
+                        self.assertGreaterEqual(len(harnesses), 12)
+                    with urllib.request.urlopen(f"http://{pr_host}:{pr_port}/dashboard?tab=harnesses", timeout=5) as resp:
+                        html_h = resp.read().decode("utf-8")
+                        self.assertIn("Supported Harnesses", html_h)
+                    with urllib.request.urlopen(f"http://{pr_host}:{pr_port}/api/export", timeout=5) as resp:
+                        jsonl_lines = resp.read().decode("utf-8").strip().splitlines()
+                        self.assertEqual(len(jsonl_lines), 2)
+                finally:
+                    proxy_srv.shutdown()
+                    proxy_srv.server_close()
+                    upstream_srv.shutdown()
+                    upstream_srv.server_close()
+
+
 
 if __name__ == "__main__":
     unittest.main()

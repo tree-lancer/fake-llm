@@ -17,10 +17,13 @@ from src.db.store import (
     summary_stats,
 )
 from src.server.anthropic import messages as anthropic_messages
+from src.server.google import gemini as google_gemini
+from src.server.harnesses import list_harnesses
 from src.server.inspector import inspect_capture
 from src.server.openai import chat as openai_chat
 from src.server.openai import responses as openai_responses
 from src.server.protocol import derive_session_id, get_model, list_models, make_id
+from src.server.proxy import forward_request, resolve_upstream
 from src.server.sse import encode
 from src.server.strategy import load_strategy
 
@@ -87,6 +90,29 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/health":
             self.send_json({"ok": True})
+            return
+        if path == "/api/harnesses":
+            host_hdr = (self.headers.get("Host") or "127.0.0.1:8787").strip()
+            self.send_json({"harnesses": list_harnesses(f"http://{host_hdr}")})
+            return
+        if path == "/api/export":
+            rows = history(
+                limit=int(query.get("limit", "500")),
+                key=query.get("key"),
+                provider=query.get("provider"),
+                model=query.get("model"),
+                session_id=query.get("session"),
+                stream=(query["stream"] == "1") if "stream" in query else None,
+                contains=query.get("q"),
+            )
+            lines = [json.dumps(r, ensure_ascii=False) for r in reversed(rows)]
+            body = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "application/x-ndjson; charset=utf-8")
+            self.send_header("content-disposition", 'attachment; filename="captures.jsonl"')
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/api/captures":
             rows = history(
@@ -181,6 +207,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/v1/responses", "/responses", "/v1/v1/responses"):
             message = openai_responses.extract_message(payload)
+            up_url, up_key = resolve_upstream("openai", headers)
+            if up_url:
+                status_code, resp_obj, in_tok, out_tok = forward_request(
+                    self, "openai", "responses", path, headers, raw, payload, up_url, up_key, request_id=request_id, session_id=session_id
+                )
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                created_at = capture(
+                    api_key, "openai", "responses", "POST", path, headers, raw, resp_obj, f"proxy:{up_url}",
+                    request_id=request_id, session_id=session_id, model=model, status_code=status_code,
+                    stream=is_stream, input_tokens=in_tok, output_tokens=out_tok, latency_ms=latency_ms,
+                )
+                capture_log(api_key, created_at, message)
+                return
             text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "responses", "payload": payload, "session_id": session_id})
             response = openai_responses.response(payload, text)
             usage = response.get("usage") or {}
@@ -213,6 +252,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/v1/chat/completions", "/chat/completions", "/v1/v1/chat/completions"):
             message = openai_chat.extract_message(payload)
+            up_url, up_key = resolve_upstream("openai", headers)
+            if up_url:
+                status_code, resp_obj, in_tok, out_tok = forward_request(
+                    self, "openai", "chat.completions", path, headers, raw, payload, up_url, up_key, request_id=request_id, session_id=session_id
+                )
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                created_at = capture(
+                    api_key, "openai", "chat.completions", "POST", path, headers, raw, resp_obj, f"proxy:{up_url}",
+                    request_id=request_id, session_id=session_id, model=model, status_code=status_code,
+                    stream=is_stream, input_tokens=in_tok, output_tokens=out_tok, latency_ms=latency_ms,
+                )
+                capture_log(api_key, created_at, message)
+                return
             text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "chat.completions", "payload": payload, "session_id": session_id})
             response = openai_chat.response(payload, text)
             usage = response.get("usage") or {}
@@ -245,6 +297,19 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/v1/messages", "/messages", "/v1/v1/messages"):
             message = anthropic_messages.extract_message(payload)
+            up_url, up_key = resolve_upstream("anthropic", headers)
+            if up_url:
+                status_code, resp_obj, in_tok, out_tok = forward_request(
+                    self, "anthropic", "messages", path, headers, raw, payload, up_url, up_key, request_id=request_id, session_id=session_id
+                )
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                created_at = capture(
+                    api_key, "anthropic", "messages", "POST", path, headers, raw, resp_obj, f"proxy:{up_url}",
+                    request_id=request_id, session_id=session_id, model=model, status_code=status_code,
+                    stream=is_stream, input_tokens=in_tok, output_tokens=out_tok, latency_ms=latency_ms,
+                )
+                capture_log(api_key, created_at, message)
+                return
             text = strategy.reply(api_key, message, {"provider": "anthropic", "endpoint": "messages", "payload": payload, "session_id": session_id})
             response = anthropic_messages.response(payload, text)
             usage = response.get("usage") or {}
@@ -271,6 +336,54 @@ class Handler(BaseHTTPRequestHandler):
             capture_log(api_key, created_at, message)
             if is_stream:
                 self.send_sse(anthropic_messages.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
+            return
+
+        gemini_match = re.match(r"^(?:/v1beta|/v1)?/models/([^/:]+):(generateContent|streamGenerateContent)$", path)
+        if gemini_match:
+            gem_model, gem_action = gemini_match.group(1), gemini_match.group(2)
+            gem_stream = gem_action == "streamGenerateContent"
+            message = google_gemini.extract_message(payload)
+            up_url, up_key = resolve_upstream("google", headers)
+            if up_url:
+                status_code, resp_obj, in_tok, out_tok = forward_request(
+                    self, "google", gem_action, self.path, headers, raw, payload, up_url, up_key, request_id=request_id, session_id=session_id
+                )
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                created_at = capture(
+                    api_key, "google", gem_action, "POST", path, headers, raw, resp_obj, f"proxy:{up_url}",
+                    request_id=request_id, session_id=session_id, model=gem_model, status_code=status_code,
+                    stream=gem_stream, input_tokens=in_tok, output_tokens=out_tok, latency_ms=latency_ms,
+                )
+                capture_log(api_key, created_at, message)
+                return
+            text = strategy.reply(api_key, message, {"provider": "google", "endpoint": gem_action, "payload": payload, "session_id": session_id})
+            response = google_gemini.response(payload, text, model=gem_model)
+            usage = response.get("usageMetadata") or {}
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            created_at = capture(
+                api_key,
+                "google",
+                gem_action,
+                "POST",
+                path,
+                headers,
+                raw,
+                response,
+                strategy.name,
+                request_id=response.get("responseId", request_id),
+                session_id=session_id,
+                model=gem_model,
+                status_code=200,
+                stream=gem_stream,
+                input_tokens=usage.get("promptTokenCount", 0),
+                output_tokens=usage.get("candidatesTokenCount", 0),
+                latency_ms=latency_ms,
+            )
+            capture_log(api_key, created_at, message)
+            if gem_stream:
+                self.send_sse(google_gemini.stream_events(payload, text, model=gem_model, full_response=response), request_id=request_id, session_id=session_id)
             else:
                 self.send_json(response, request_id=request_id, session_id=session_id)
             return

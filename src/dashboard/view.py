@@ -1,5 +1,6 @@
 import html
 import json
+import os
 from urllib.parse import urlencode
 
 from src.db.store import (
@@ -10,6 +11,7 @@ from src.db.store import (
     list_session_turns,
     summary_stats,
 )
+from src.server.harnesses import list_harnesses
 from src.server.inspector import (
     _parse_json,
     extract_last_user_prompt,
@@ -25,6 +27,7 @@ TABS = (
     ("tools", "Tools"),
     ("diff", "Context Diff"),
     ("raw", "Raw & cURL"),
+    ("harnesses", "Harnesses"),
 )
 
 
@@ -55,8 +58,10 @@ def render(params=None):
     selected = get_capture(int(selected_id)) if selected_id and str(selected_id).isdigit() else (rows[0] if rows else None)
     stats = summary_stats()
     items = "\n".join(render_row(row, params, selected) for row in rows)
-    inspector_html = render_inspector(selected, tab, params) if selected else '<div class="msg">No capture selected.</div>'
+    inspector_html = render_inspector(selected, tab, params) if (selected or tab == "harnesses") else '<div class="msg">No capture selected.</div>'
     filter_bar = render_filter_bar(params, stats)
+    strategy_mode = os.environ.get("REPLY_STRATEGY", "hello")
+    upstream = os.environ.get("UPSTREAM_URL") or os.environ.get("OPENAI_UPSTREAM_URL") or os.environ.get("ANTHROPIC_UPSTREAM_URL") or "off"
     return f"""<!doctype html>
 <html>
 <head>
@@ -89,7 +94,7 @@ input,select{{font-family:Verdana,Arial,sans-serif;font-size:11px;border:2px ins
 <body>
 <div class="top">What Was Sent To AI - Capture Chat &amp; Protocol Inspector</div>
 <div class="wrap">
-<div class="bar">Lobby - Stats: {stats["total_captures"]} captures | {stats["total_sessions"]} sessions | {stats["total_input_tokens"]}&rarr;{stats["total_output_tokens"]} tok | avg {stats["avg_latency_ms"]:.1f}ms</div>
+<div class="bar">Lobby - Stats: {stats["total_captures"]} captures | {stats["total_sessions"]} sessions | {stats["total_input_tokens"]}&rarr;{stats["total_output_tokens"]} tok | avg {stats["avg_latency_ms"]:.1f}ms | Strategy: {html.escape(strategy_mode)} | Proxy: {html.escape(upstream)}</div>
 {filter_bar}
 <table cellpadding="0" cellspacing="0">
 <tr>
@@ -128,6 +133,7 @@ Provider <select name="provider">
 <option value="">All</option>
 <option value="openai"{' selected' if prov == 'openai' else ''}>openai</option>
 <option value="anthropic"{' selected' if prov == 'anthropic' else ''}>anthropic</option>
+<option value="google"{' selected' if prov == 'google' else ''}>google</option>
 </select>
 Mode <select name="stream">
 <option value="">All</option>
@@ -140,6 +146,8 @@ Search <input type="text" name="q" value="{q_val}" size="12">
 <input type="submit" value="Apply" class="btn">
 <a href="{html.escape(_url(params))}" class="btn">Refresh</a>
 <a href="/dashboard" class="btn">Reset</a>
+<a href="/api/export" class="btn">Export JSONL</a>
+<a href="{html.escape(_url(params, tab='harnesses'))}" class="btn">Harnesses Matrix</a>
 </form>
 <div style="margin-top:4px;padding-top:4px;border-top:1px dotted #808080;font-size:11px;line-height:1.5">
 <b>Quick Connect:</b><br>
@@ -192,35 +200,61 @@ def render_row(row, params=None, selected=None):
 
 
 def render_inspector(row, tab, params):
-    prev = get_previous_session_capture(row)
-    info = inspect_capture(row, prev)
-    turns = list_session_turns(row.get("session_id"))
+    prev = get_previous_session_capture(row) if row else None
+    info = inspect_capture(row, prev) if row else {"system_blocks": [], "tools": [], "timeline": [], "params": {}, "reply_summary": "", "diff": None, "curl": ""}
+    turns = list_session_turns(row.get("session_id")) if row else []
+    row_id = row["id"] if row else None
     tab_links = []
     for key, label in TABS:
         extra = ""
-        if key == "system":
-            extra = f" ({len(info['system_blocks'])})"
-        elif key == "tools":
-            extra = f" ({len(info['tools'])})"
-        elif key == "messages":
-            extra = f" ({len(info['timeline'])})"
-        href = html.escape(_url(params, id=row["id"], tab=key))
+        if row:
+            if key == "system":
+                extra = f" ({len(info['system_blocks'])})"
+            elif key == "tools":
+                extra = f" ({len(info['tools'])})"
+            elif key == "messages":
+                extra = f" ({len(info['timeline'])})"
+        href = html.escape(_url(params, id=row_id, tab=key))
         btn_cls = "btn-act" if tab == key else "btn"
         tab_links.append(f'<a href="{href}" class="{btn_cls}">{html.escape(label + extra)}</a>')
     turn_nav = []
-    for idx, t in enumerate(turns, 1):
-        t_href = html.escape(_url(params, id=t["id"], tab=tab))
-        t_cls = "btn-act" if t["id"] == row["id"] else "btn"
-        turn_nav.append(f'<a href="{t_href}" class="{t_cls}">T{idx}(#{t["id"]})</a>')
+    if row:
+        for idx, t in enumerate(turns, 1):
+            t_href = html.escape(_url(params, id=t["id"], tab=tab))
+            t_cls = "btn-act" if t["id"] == row["id"] else "btn"
+            turn_nav.append(f'<a href="{t_href}" class="{t_cls}">T{idx}(#{t["id"]})</a>')
     turns_html = f'<div style="margin:4px 4px 2px 4px"><b>Session Turns:</b> {" ".join(turn_nav)}</div>' if len(turn_nav) > 1 else ""
     content_html = _render_tab_content(row, info, tab, params)
-    return f"""<div class="bar" style="margin:0 4px">Inspector - Capture #{row["id"]} ({html.escape(row.get("provider", ""))}:{html.escape(row.get("endpoint", ""))})</div>
+    title_str = f'Inspector - Capture #{row["id"]} ({html.escape(row.get("provider", ""))}:{html.escape(row.get("endpoint", ""))})' if row else "Inspector - Harnesses Matrix"
+    return f"""<div class="bar" style="margin:0 4px">{title_str}</div>
 <div style="margin:4px 4px 2px 4px">{' '.join(tab_links)}</div>
 {turns_html}
 <div class="room">{content_html}</div>"""
 
 
 def _render_tab_content(row, info, tab, params):
+    if tab == "harnesses":
+        host = os.environ.get("HOST", "127.0.0.1")
+        port = os.environ.get("PORT", "8787")
+        harnesses = list_harnesses(f"http://{host}:{port}")
+        parts = [
+            f'<div class="box"><b>Supported Harnesses &amp; SDKs ({len(harnesses)}):</b> '
+            'Run <code>./run.sh connect [all|&lt;id&gt;]</code> to auto-configure local agents.</div>'
+        ]
+        for h in harnesses:
+            badge = "[INSTALLED]" if h["installed"] is True else ("[NOT FOUND]" if h["installed"] is False else "[SDK/IDE]")
+            auto_tag = " | Auto-Setup: Yes" if h.get("auto_setup") else ""
+            parts.append(
+                f'<div class="box">'
+                f'<div class="meta">[{html.escape(h["category"])}] {html.escape(h["name"])} ({html.escape(h["id"])}) {badge}{auto_tag}</div>'
+                f'<div class="submeta">Protocol: {html.escape(h["protocol"])} | Config: {html.escape(h["config_path"])}</div>'
+                f'<div class="body">{html.escape(h["command"])}</div>'
+                f'<div class="submeta">{html.escape(h["notes"])}</div>'
+                f'</div>'
+            )
+        return "".join(parts)
+    if not row:
+        return '<div class="msg">No capture selected.</div>'
     if tab == "system":
         if not info["system_blocks"]:
             return '<div class="msg">No system prompt or instructions in this request.</div>'

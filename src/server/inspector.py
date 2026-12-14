@@ -32,6 +32,10 @@ def extract_system_blocks(payload):
     if payload.get("instructions"):
         inst = str(payload["instructions"])
         blocks.append({"source": "instructions", "text": inst, "tokens": estimate_text_tokens(inst)})
+    if payload.get("systemInstruction"):
+        si = payload["systemInstruction"]
+        text = _flatten_content(si.get("parts") if isinstance(si, dict) else si)
+        blocks.append({"source": "systemInstruction", "text": text, "tokens": estimate_text_tokens(text)})
     for idx, msg in enumerate(payload.get("messages") or []):
         if isinstance(msg, dict) and msg.get("role") in ("system", "developer"):
             text = _flatten_content(msg.get("content"))
@@ -55,6 +59,14 @@ def _flatten_content(content):
                     parts.append(f"[tool_use: {item.get('name')}({json.dumps(item.get('input', {}), ensure_ascii=False)})]")
                 elif ptype == "tool_result":
                     parts.append(f"[tool_result ({item.get('tool_use_id', '')}): {_flatten_content(item.get('content'))}]")
+                elif "functionCall" in item:
+                    fc = item["functionCall"] or {}
+                    parts.append(f"[functionCall: {fc.get('name')}({json.dumps(fc.get('args', {}), ensure_ascii=False)})]")
+                elif "functionResponse" in item:
+                    fr = item["functionResponse"] or {}
+                    parts.append(f"[functionResponse ({fr.get('name', '')}): {json.dumps(fr.get('response', {}), ensure_ascii=False)}]")
+                elif "text" in item and len(item) == 1:
+                    parts.append(str(item["text"]))
                 else:
                     parts.append(json.dumps(item, ensure_ascii=False))
             else:
@@ -83,6 +95,19 @@ def extract_tools(payload):
                     "tokens": estimate_text_tokens(tool),
                 }
             )
+        elif isinstance(tool.get("functionDeclarations"), list):
+            for decl in tool["functionDeclarations"]:
+                if not isinstance(decl, dict):
+                    continue
+                result.append(
+                    {
+                        "name": decl.get("name") or "unnamed",
+                        "type": "functionDeclaration",
+                        "description": decl.get("description") or "",
+                        "schema": decl.get("parameters") or {},
+                        "tokens": estimate_text_tokens(decl),
+                    }
+                )
         else:
             schema = tool.get("input_schema") or tool.get("parameters") or {}
             result.append(
@@ -129,6 +154,13 @@ def extract_timeline(payload):
                     items.append({"index": idx, "role": role, "text": text, "tokens": estimate_text_tokens(entry)})
                 else:
                     items.append({"index": idx, "role": "user", "text": str(entry), "tokens": estimate_text_tokens(entry)})
+    contents = payload.get("contents")
+    if isinstance(contents, list) and not items:
+        for idx, entry in enumerate(contents):
+            if isinstance(entry, dict):
+                role = entry.get("role") or "user"
+                text = _flatten_content(entry.get("parts") or [])
+                items.append({"index": idx, "role": role, "text": text, "tokens": estimate_text_tokens(entry)})
     return items
 
 
@@ -160,7 +192,14 @@ def extract_reply_summary(response_obj):
             )
         return str(msg.get("content") or "")
     if isinstance(data.get("output"), list) and data["output"]:
-        return _flatten_content(data["output"][0].get("content"))
+        first = data["output"][0]
+        if isinstance(first, dict) and first.get("type") == "function_call":
+            return f"[function_call: {first.get('name')}({first.get('arguments', '')})]"
+        return _flatten_content(first.get("content"))
+    if isinstance(data.get("candidates"), list) and data["candidates"]:
+        cand = data["candidates"][0] or {}
+        parts = (cand.get("content") or {}).get("parts") or []
+        return _flatten_content(parts)
     if isinstance(data.get("content"), list):
         return _flatten_content(data["content"])
     return json.dumps(data, ensure_ascii=False)
