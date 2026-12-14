@@ -245,9 +245,32 @@ class StructuredRepliesTest(unittest.TestCase):
                             self.assertIn("background:#003366", html_text)
                             self.assertIn("border:4px ridge #fff", html_text)
                             self.assertIn(f"Capture #{turn2_id}", html_text)
+                            self.assertNotIn('http-equiv="refresh"', html_text)
+                            self.assertNotIn("Auto refresh is", html_text)
                 finally:
                     server.shutdown()
                     server.server_close()
+
+    def test_duplicate_api_key_error_handling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict("os.environ", {"DB_PATH": f"{tmp}/keys.sqlite"}):
+                from src.cli import main as cli_main
+                import io
+                import contextlib
+
+                self.assertEqual(cli_main(["api-key", "gen", "dup"]), 0)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = cli_main(["api-key", "gen", "dup"])
+                self.assertEqual(code, 1)
+                self.assertIn("already exists", err.getvalue())
+
+                self.assertEqual(cli_main(["api-key", "gen", "other"]), 0)
+                err2 = io.StringIO()
+                with contextlib.redirect_stderr(err2):
+                    code2 = cli_main(["api-key", "rename", "other", "dup"])
+                self.assertEqual(code2, 1)
+                self.assertIn("already exists", err2.getvalue())
 
 
 if __name__ == "__main__":

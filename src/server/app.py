@@ -92,13 +92,15 @@ class Handler(BaseHTTPRequestHandler):
                 }
             )
             return
-        if path == "/v1/models":
+        if path in ("/v1/models", "/models", "/v1/v1/models"):
             self.send_json(list_models())
             return
-        if path.startswith("/v1/models/"):
-            model_id = unquote(path[len("/v1/models/") :])
-            self.send_json(get_model(model_id))
-            return
+        if path.startswith("/v1/models/") or path.startswith("/models/") or path.startswith("/v1/v1/models/"):
+            for prefix in ("/v1/v1/models/", "/v1/models/", "/models/"):
+                if path.startswith(prefix):
+                    model_id = unquote(path[len(prefix) :])
+                    self.send_json(get_model(model_id))
+                    return
         self.send_json({"error": "not found"}, 404)
 
     def do_DELETE(self):
@@ -125,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         is_stream = payload.get("stream") is True
         strategy = load_strategy(resolve_strategy_name(headers, payload))
 
-        if path == "/v1/messages/count_tokens":
+        if path in ("/v1/messages/count_tokens", "/messages/count_tokens", "/v1/v1/messages/count_tokens"):
             response = anthropic_messages.count_tokens(payload)
             latency_ms = (time.perf_counter() - started) * 1000.0
             created_at = capture(
@@ -151,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(response, request_id=request_id, session_id=session_id)
             return
 
-        if path == "/v1/responses":
+        if path in ("/v1/responses", "/responses", "/v1/v1/responses"):
             message = openai_responses.extract_message(payload)
             text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "responses", "payload": payload, "session_id": session_id})
             response = openai_responses.response(payload, text)
@@ -183,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
             capture_log(api_key, created_at, message)
             return
 
-        if path == "/v1/chat/completions":
+        if path in ("/v1/chat/completions", "/chat/completions", "/v1/v1/chat/completions"):
             message = openai_chat.extract_message(payload)
             text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "chat.completions", "payload": payload, "session_id": session_id})
             response = openai_chat.response(payload, text)
@@ -215,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             capture_log(api_key, created_at, message)
             return
 
-        if path == "/v1/messages":
+        if path in ("/v1/messages", "/messages", "/v1/v1/messages"):
             message = anthropic_messages.extract_message(payload)
             text = strategy.reply(api_key, message, {"provider": "anthropic", "endpoint": "messages", "payload": payload, "session_id": session_id})
             response = anthropic_messages.response(payload, text)

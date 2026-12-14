@@ -99,12 +99,15 @@ def make_key(name):
 def create_api_key(name):
     token = make_key(name)
     prefix = token[:14]
-    with connect() as conn:
-        conn.execute(
-            "insert into api_keys (name, prefix, key_hash, created_at) values (?, ?, ?, ?)",
-            (name, prefix, hash_key(token), now_iso()),
-        )
-        conn.commit()
+    try:
+        with connect() as conn:
+            conn.execute(
+                "insert into api_keys (name, prefix, key_hash, created_at) values (?, ?, ?, ?)",
+                (name, prefix, hash_key(token), now_iso()),
+            )
+            conn.commit()
+    except sqlite3.IntegrityError:
+        raise ValueError(f"API key '{name}' already exists") from None
     return token
 
 
@@ -114,11 +117,14 @@ def list_api_keys():
 
 
 def rename_api_key(original, new):
-    with connect() as conn:
-        cur = conn.execute("update api_keys set name = ? where name = ?", (new, original))
-        conn.execute("update captures set api_key_name = ? where api_key_name = ?", (new, original))
-        conn.commit()
-        return cur.rowcount
+    try:
+        with connect() as conn:
+            cur = conn.execute("update api_keys set name = ? where name = ?", (new, original))
+            conn.execute("update captures set api_key_name = ? where api_key_name = ?", (new, original))
+            conn.commit()
+            return cur.rowcount
+    except sqlite3.IntegrityError:
+        raise ValueError(f"API key '{new}' already exists") from None
 
 
 def delete_api_key(name):

@@ -133,7 +133,11 @@ def show_log_tail():
 
 def api_key(args):
     if args.action == "gen":
-        token = store.create_api_key(args.name)
+        try:
+            token = store.create_api_key(args.name)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(token)
         return 0
     if args.action == "list":
@@ -141,7 +145,11 @@ def api_key(args):
             print(f'{item["name"]} {item["prefix"]} {item["created_at"]}')
         return 0
     if args.action == "rename":
-        changed = store.rename_api_key(args.original_name, args.new_name)
+        try:
+            changed = store.rename_api_key(args.original_name, args.new_name)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print("renamed" if changed else "not found")
         return 0 if changed else 1
     if args.action == "delete":

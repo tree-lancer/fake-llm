@@ -51,7 +51,6 @@ def render(params=None):
     items = "\n".join(render_row(row, params, selected) for row in rows)
     inspector_html = render_inspector(selected, tab, params) if selected else '<div class="msg">No capture selected.</div>'
     filter_bar = render_filter_bar(params, stats)
-    auto_refresh = "" if selected_id else '<meta http-equiv="refresh" content="8">'
     return f"""<!doctype html>
 <html>
 <head>
@@ -70,7 +69,6 @@ a{{color:#0000ee}}
 .meta{{color:#800000;font-weight:bold}}
 .body{{white-space:pre-wrap;font-family:"Courier New",monospace;margin-top:3px}}
 .reply{{color:#006000;margin-top:3px;white-space:pre-wrap;font-family:"Courier New",monospace}}
-.side{{background:#ffffcc;border:2px inset #808080;margin:8px;padding:6px}}
 .ctrl{{background:#c0c0c0;border:2px groove #fff;margin:8px;padding:6px}}
 .btn{{background:#c0c0c0;color:#000;border:2px outset #fff;padding:1px 6px;text-decoration:none;font-weight:bold;font-size:11px;display:inline-block}}
 .btn-act{{background:#dcdcdc;color:#000080;border:2px inset #808080;padding:1px 6px;text-decoration:none;font-weight:bold;font-size:11px;display:inline-block}}
@@ -79,13 +77,11 @@ a{{color:#0000ee}}
 .diff-del{{background:#ffdddd;color:#660000;font-family:"Courier New",monospace;white-space:pre-wrap}}
 input,select{{font-family:Verdana,Arial,sans-serif;font-size:11px;border:2px inset #808080;background:#fff;padding:1px 3px}}
 </style>
-{auto_refresh}
 </head>
 <body>
 <div class="top">What Was Sent To AI - Capture Chat &amp; Protocol Inspector</div>
 <div class="wrap">
 <div class="bar">Lobby - Stats: {stats["total_captures"]} captures | {stats["total_sessions"]} sessions | {stats["total_input_tokens"]}&rarr;{stats["total_output_tokens"]} tok | avg {stats["avg_latency_ms"]:.1f}ms</div>
-<div class="side">Auto refresh is {'paused while inspecting #' + str(selected['id']) if selected_id and selected else 'on (8s)'}. Newest messages appear first. Click any capture to inspect System / Tools / Diff.</div>
 {filter_bar}
 <table width="100%" cellpadding="0" cellspacing="0">
 <tr valign="top">
@@ -133,6 +129,7 @@ Model <input type="text" name="model" value="{model_val}" size="12">
 Session <input type="text" name="session" value="{sess_val}" size="12">
 Search <input type="text" name="q" value="{q_val}" size="14">
 <input type="submit" value="Apply" class="btn">
+<a href="{html.escape(_url(params))}" class="btn">Refresh</a>
 <a href="/dashboard" class="btn">Reset</a>
 </form>
 </div>"""
