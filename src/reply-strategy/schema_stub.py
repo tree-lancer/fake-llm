@@ -28,10 +28,21 @@ class Strategy(ReplyStrategy):
 
     def reply(self, api_key, message, context):
         payload = context["payload"]
-        if context["endpoint"] == "chat.completions":
+        endpoint = context["endpoint"]
+        schema = None
+        if endpoint == "chat.completions":
             schema = ((payload.get("response_format") or {}).get("json_schema") or {}).get("schema")
-        elif context["endpoint"] == "messages":
+            if not schema:
+                tool_choice = payload.get("tool_choice")
+                chosen_fn = (tool_choice.get("function") or {}).get("name") if isinstance(tool_choice, dict) and tool_choice.get("type") == "function" else None
+                if chosen_fn:
+                    schema = next(
+                        ((t.get("function") or {}).get("parameters") for t in payload.get("tools", []) if isinstance(t, dict) and (t.get("function") or {}).get("name") == chosen_fn),
+                        None,
+                    )
+        elif endpoint == "responses":
+            fmt = (payload.get("text") or {}).get("format") or {}
+            schema = fmt.get("schema") or ((fmt.get("json_schema") or {}).get("schema") if isinstance(fmt.get("json_schema"), dict) else None)
+        elif endpoint == "messages":
             schema = next((tool.get("input_schema") for tool in payload.get("tools", []) if tool.get("name") == (payload.get("tool_choice") or {}).get("name")), None)
-        else:
-            schema = None
         return json.dumps(example(schema or {"type": "object"}))

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from src.db import store
+from src.server.harnesses import HARNESS_CATALOG, connect_harness, list_harnesses
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,8 +24,14 @@ def base_url(url):
 
 
 def print_start(url):
-    print(f"Base Url: {base_url(url)}")
-    print("Create API key: ./run.sh api-key gen <name>")
+    key_name = store.ensure_default_api_key("local")
+    root = url.rstrip("/")
+    v1 = base_url(root)
+    print(f"Dashboard : {root}/dashboard")
+    print(f"Base URL  : {v1}  (API Key: {key_name} or any string)")
+    print(f'Claude CLI: ANTHROPIC_BASE_URL="{root}" ANTHROPIC_AUTH_TOKEN="{key_name}" claude')
+    print(f'Codex CLI : OPENAI_API_KEY="{key_name}" codex -c \'model_provider="fakellm"\' -c \'model_providers.fakellm={{name="FakeLLM",base_url="{v1}",env_key="OPENAI_API_KEY",wire_api="responses"}}\'')
+    print(f"Pi Agent  : ./run.sh connect pi  (adds 'fakellm' provider to ~/.pi/agent/models.json, then run: pi --provider fakellm --model fake-model)")
 
 
 def load_env():
@@ -44,6 +51,12 @@ def python_cmd():
 def up(args):
     load_env()
     RUNTIME.mkdir(exist_ok=True)
+    if getattr(args, "strategy", None):
+        os.environ["REPLY_STRATEGY"] = args.strategy
+    if getattr(args, "proxy", None):
+        os.environ["UPSTREAM_URL"] = args.proxy
+    if getattr(args, "proxy_key", None):
+        os.environ["UPSTREAM_API_KEY"] = args.proxy_key
     if status_running():
         print_start(URL_FILE.read_text().strip())
         return 0
@@ -68,6 +81,12 @@ def up(args):
 def serve(args):
     load_env()
     RUNTIME.mkdir(exist_ok=True)
+    if getattr(args, "strategy", None):
+        os.environ["REPLY_STRATEGY"] = args.strategy
+    if getattr(args, "proxy", None):
+        os.environ["UPSTREAM_URL"] = args.proxy
+    if getattr(args, "proxy_key", None):
+        os.environ["UPSTREAM_API_KEY"] = args.proxy_key
     env = os.environ
     host = env.get("HOST", "127.0.0.1")
     port = free_port(host, int(env.get("PORT", "8787")))
@@ -133,7 +152,11 @@ def show_log_tail():
 
 def api_key(args):
     if args.action == "gen":
-        token = store.create_api_key(args.name)
+        try:
+            token = store.create_api_key(args.name)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(token)
         return 0
     if args.action == "list":
@@ -141,7 +164,11 @@ def api_key(args):
             print(f'{item["name"]} {item["prefix"]} {item["created_at"]}')
         return 0
     if args.action == "rename":
-        changed = store.rename_api_key(args.original_name, args.new_name)
+        try:
+            changed = store.rename_api_key(args.original_name, args.new_name)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print("renamed" if changed else "not found")
         return 0 if changed else 1
     if args.action == "delete":
@@ -152,7 +179,16 @@ def api_key(args):
 
 
 def history(args):
-    rows = store.history(limit=args.limit, key=args.key, provider=args.provider, contains=args.contains, since=args.since)
+    rows = store.history(
+        limit=args.limit,
+        key=args.key,
+        provider=args.provider,
+        model=args.model,
+        session_id=args.session,
+        stream=True if args.stream else None,
+        contains=args.contains,
+        since=args.since,
+    )
     text = "\n\n".join(format_history(row) for row in rows)
     if not text:
         print("No history.")
@@ -168,7 +204,16 @@ def history(args):
 
 def format_history(row):
     body = pretty(row["request_body"])
-    return f'[{row["api_key_name"]}][{row["created_at"]}]<{body}>'
+    model = row.get("model") or "fake-model"
+    stream_tag = " stream" if row.get("stream") else ""
+    in_tok = row.get("input_tokens") or 0
+    out_tok = row.get("output_tokens") or 0
+    latency = row.get("latency_ms") or 0.0
+    sess = f'[{row["session_id"]}]' if row.get("session_id") else ""
+    return (
+        f'[{row["api_key_name"]}][{row["created_at"]}][{row["provider"]}:{row["endpoint"]}]'
+        f'[{model}{stream_tag}][{in_tok}->{out_tok} tok | {latency:.1f}ms]{sess}<{body}>'
+    )
 
 
 def pretty(value):
@@ -185,17 +230,82 @@ def dashboard(args):
     return 0
 
 
+def connect(args):
+    load_env()
+    url = URL_FILE.read_text().strip() if URL_FILE.exists() else f'http://{os.environ.get("HOST", "127.0.0.1")}:{os.environ.get("PORT", "8787")}'
+    target = getattr(args, "client", None)
+    if not target or target == "list":
+        for item in list_harnesses(url):
+            status_tag = "installed" if item["installed"] is True else ("missing" if item["installed"] is False else "sdk/ide")
+            print(f'[{item["id"]:13s}] {item["name"]:26s} ({status_tag}) -> {item["command"]}')
+        return 0
+    if target == "all":
+        for hid in ("codex", "pi", "continue"):
+            store.ensure_default_api_key(hid)
+            res = connect_harness(hid, url, hid)
+            if res and res.get("configured_path"):
+                print(f'Configured {res["name"]} in {res["configured_path"]}')
+        print_start(url)
+        return 0
+    store.ensure_default_api_key(target)
+    res = connect_harness(target, url, target)
+    if not res:
+        print(f"Unknown client: {target}", file=sys.stderr)
+        return 1
+    if res.get("configured_path"):
+        print(f'Configured {res["name"]} in {res["configured_path"]}')
+    print(f'Launch {res["name"]}: {res["command"]}')
+    return 0
+
+
+def export(args):
+    rows = store.history(
+        limit=args.limit,
+        key=args.key,
+        provider=args.provider,
+        model=args.model,
+        session_id=args.session,
+    )
+    lines = [json.dumps(r, ensure_ascii=False) for r in reversed(rows)]
+    payload = "\n".join(lines) + ("\n" if lines else "")
+    if args.output:
+        Path(args.output).write_text(payload, encoding="utf-8")
+        print(f"Exported {len(lines)} captures to {args.output}")
+    else:
+        sys.stdout.write(payload)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="run.sh", add_help=False)
     sub = parser.add_subparsers(dest="cmd")
-    sub.add_parser("serve")
-    sub.add_parser("up")
+    srv_p = sub.add_parser("serve")
+    srv_p.add_argument("--strategy")
+    srv_p.add_argument("--proxy")
+    srv_p.add_argument("--proxy-key")
+    up_p = sub.add_parser("up")
+    up_p.add_argument("--strategy")
+    up_p.add_argument("--proxy")
+    up_p.add_argument("--proxy-key")
     sub.add_parser("down")
     sub.add_parser("status")
     sub.add_parser("dashboard")
+    harness_ids = ["all", "list"] + [h["id"] for h in HARNESS_CATALOG]
+    conn_p = sub.add_parser("connect")
+    conn_p.add_argument("client", nargs="?", choices=harness_ids)
+    exp_p = sub.add_parser("export")
+    exp_p.add_argument("--key")
+    exp_p.add_argument("--provider", choices=["openai", "anthropic", "google"])
+    exp_p.add_argument("--model")
+    exp_p.add_argument("--session")
+    exp_p.add_argument("--limit", type=int, default=500)
+    exp_p.add_argument("-o", "--output")
     h = sub.add_parser("history")
     h.add_argument("--key")
-    h.add_argument("--provider", choices=["openai", "anthropic"])
+    h.add_argument("--provider", choices=["openai", "anthropic", "google"])
+    h.add_argument("--model")
+    h.add_argument("--session")
+    h.add_argument("--stream", action="store_true")
     h.add_argument("--contains")
     h.add_argument("--since")
     h.add_argument("--limit", type=int, default=50)
@@ -221,19 +331,21 @@ def print_help():
     print("""Usage: ./run.sh [command]
 
 Commands:
-  ./run.sh
-  up
+  ./run.sh [--strategy hello|echo|schema_stub|tool_loop] [--proxy <upstream_url>]
+  up [--strategy <name>] [--proxy <upstream_url>] [--proxy-key <key>]
   down
   status
-  history [--key name] [--provider openai|anthropic] [--contains text] [--since time] [--limit n]
+  history [--key name] [--provider openai|anthropic|google] [--model id] [--session id] [--stream] [--contains text] [--since time] [--limit n]
+  export [--key name] [--provider openai|anthropic|google] [--model id] [--session id] [--limit n] [-o file.jsonl]
   api-key gen <name>
   api-key list
   api-key rename <original-name> <new-name>
   api-key delete <name>
   dashboard
+  connect [list|all|claude|codex|pi|aider|opencode|goose|gemini|openclaw|continue|cline|cursor|openai-sdk|anthropic-sdk]
   help
 
-API keys are for this capture server. They are accepted by OpenAI and Anthropic compatible endpoints as bearer tokens.
+API keys are for this capture server. They are accepted by OpenAI, Anthropic, and Google Gemini compatible endpoints.
 Run ./run.sh with no arguments for a foreground server. Run ./run.sh up for a background server.""")
 
 

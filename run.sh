@@ -14,10 +14,10 @@ _wwsai_run()
   prev=${COMP_WORDS[$((cword - 1))]:-}
   compopt +o default 2>/dev/null || true
   compopt +o bashdefault 2>/dev/null || true
-  local cmds="up down status history api-key dashboard help completion"
+  local cmds="up down status history export api-key dashboard connect help completion"
   local api_cmds="gen list rename delete"
-  local history_opts="--key --provider --contains --since --limit"
-  local provider_opts="openai anthropic"
+  local history_opts="--key --provider --model --session --stream --contains --since --limit"
+  local provider_opts="openai anthropic google"
   if [[ ${COMP_WORDS[1]:-} == api-key ]]; then
     if [[ $cword -eq 2 ]]; then
       COMPREPLY=( $(compgen -W "$api_cmds" -- "$cur") )
@@ -72,7 +72,7 @@ case "${1:-serve}" in
     ensure_env
     "${PY[@]}" -m src.cli help
     ;;
-  serve|up|down|status|history|dashboard|api-key)
+  serve|up|down|status|history|export|dashboard|connect|api-key)
     ensure_env
     if [[ $# -eq 0 ]]; then
       set -- serve
