@@ -85,6 +85,11 @@ def ensure_capture_columns(conn):
     for name, ddl in CAPTURE_MIGRATIONS:
         if name not in existing:
             conn.execute(f"alter table captures add column {name} {ddl}")
+    from src.server.protocol import clean_session_token
+
+    dirty_rows = conn.execute("select id, session_id from captures where length(session_id) > 28 or session_id like '{%'").fetchall()
+    for r in dirty_rows:
+        conn.execute("update captures set session_id = ? where id = ?", (clean_session_token(r["session_id"]), r["id"]))
 
 
 def hash_key(token):
@@ -109,6 +114,14 @@ def create_api_key(name):
     except sqlite3.IntegrityError:
         raise ValueError(f"API key '{name}' already exists") from None
     return token
+
+
+def ensure_default_api_key(default_name="local"):
+    keys = list_api_keys()
+    if keys:
+        return keys[0]["name"]
+    create_api_key(default_name)
+    return default_name
 
 
 def list_api_keys():

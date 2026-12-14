@@ -279,6 +279,11 @@ class StructuredRepliesTest(unittest.TestCase):
                 self.assertIsNotNone(auto_key)
                 self.assertEqual(auto_key["name"], "cc")
 
+                noisy_meta = {"metadata": {"user_id": '{"device_id":"569a","session_id":"2759828d-e546-4a45-bc55-1688064895a0","cc_entrypoint":"cli"}'}}
+                cleaned_sid = derive_session_id(noisy_meta)
+                self.assertLessEqual(len(cleaned_sid), 28)
+                self.assertNotIn("{", cleaned_sid)
+
 
 if __name__ == "__main__":
     unittest.main()

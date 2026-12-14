@@ -72,22 +72,43 @@ def normalize_headers(headers):
     return {(k or "").lower(): v for k, v in (headers or {}).items()}
 
 
+def clean_session_token(value):
+    if value is None:
+        return ""
+    raw = str(value).strip()
+    if not raw:
+        return ""
+    if raw.startswith("{") and raw.endswith("}"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                for key in ("session_id", "conversation_id", "device_id", "user_id"):
+                    if obj.get(key):
+                        raw = str(obj[key]).strip()
+                        break
+        except Exception:
+            pass
+    if re.fullmatch(r"[A-Za-z0-9_.:-]{1,28}", raw):
+        return raw
+    return f"ses_{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:10]}"
+
+
 def derive_session_id(payload, headers=None):
     lower = normalize_headers(headers)
     for key in ("x-session-id", "session_id", "session-id", "x-conversation-id"):
         if lower.get(key):
-            return str(lower[key]).strip()
+            return clean_session_token(lower[key])
     if isinstance(payload, dict):
         meta = payload.get("metadata")
         if isinstance(meta, dict):
             for key in ("session_id", "conversation_id", "user_id"):
                 if meta.get(key):
-                    return str(meta[key]).strip()
+                    return clean_session_token(meta[key])
         if payload.get("previous_response_id"):
-            return f"ses_{hashlib.sha256(str(payload['previous_response_id']).encode('utf-8')).hexdigest()[:12]}"
+            return f"ses_{hashlib.sha256(str(payload['previous_response_id']).encode('utf-8')).hexdigest()[:10]}"
         seed = _conversation_seed(payload)
         if seed:
-            return f"ses_{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:12]}"
+            return f"ses_{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:10]}"
     return make_id("ses")
 
 

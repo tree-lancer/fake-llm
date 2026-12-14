@@ -23,8 +23,12 @@ def base_url(url):
 
 
 def print_start(url):
-    print(f"Base Url: {base_url(url)}")
-    print("Create API key: ./run.sh api-key gen <name>")
+    key_name = store.ensure_default_api_key("local")
+    root = url.rstrip("/")
+    print(f"Dashboard : {root}/dashboard")
+    print(f"Base URL  : {base_url(root)}  (API Key: {key_name} or any string)")
+    print(f'Claude CLI: ANTHROPIC_BASE_URL="{root}" ANTHROPIC_AUTH_TOKEN="{key_name}" ANTHROPIC_API_KEY="{key_name}" claude')
+    print(f'Codex CLI : OPENAI_BASE_URL="{base_url(root)}" OPENAI_API_KEY="{key_name}" codex')
 
 
 def load_env():
@@ -211,6 +215,13 @@ def dashboard(args):
     return 0
 
 
+def connect(args):
+    load_env()
+    url = URL_FILE.read_text().strip() if URL_FILE.exists() else f'http://{os.environ.get("HOST", "127.0.0.1")}:{os.environ.get("PORT", "8787")}'
+    print_start(url)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="run.sh", add_help=False)
     sub = parser.add_subparsers(dest="cmd")
@@ -219,6 +230,7 @@ def main(argv=None):
     sub.add_parser("down")
     sub.add_parser("status")
     sub.add_parser("dashboard")
+    sub.add_parser("connect")
     h = sub.add_parser("history")
     h.add_argument("--key")
     h.add_argument("--provider", choices=["openai", "anthropic"])
@@ -260,6 +272,7 @@ Commands:
   api-key rename <original-name> <new-name>
   api-key delete <name>
   dashboard
+  connect
   help
 
 API keys are for this capture server. They are accepted by OpenAI and Anthropic compatible endpoints as bearer tokens.

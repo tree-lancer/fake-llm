@@ -184,10 +184,6 @@ class Handler(BaseHTTPRequestHandler):
             text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "responses", "payload": payload, "session_id": session_id})
             response = openai_responses.response(payload, text)
             usage = response.get("usage") or {}
-            if is_stream:
-                self.send_sse(openai_responses.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
-            else:
-                self.send_json(response, request_id=request_id, session_id=session_id)
             latency_ms = (time.perf_counter() - started) * 1000.0
             created_at = capture(
                 api_key,
@@ -209,6 +205,10 @@ class Handler(BaseHTTPRequestHandler):
                 latency_ms=latency_ms,
             )
             capture_log(api_key, created_at, message)
+            if is_stream:
+                self.send_sse(openai_responses.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
             return
 
         if path in ("/v1/chat/completions", "/chat/completions", "/v1/v1/chat/completions"):
@@ -216,10 +216,6 @@ class Handler(BaseHTTPRequestHandler):
             text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "chat.completions", "payload": payload, "session_id": session_id})
             response = openai_chat.response(payload, text)
             usage = response.get("usage") or {}
-            if is_stream:
-                self.send_sse(openai_chat.stream_events(payload, text, full_response=response), done=True, request_id=request_id, session_id=session_id)
-            else:
-                self.send_json(response, request_id=request_id, session_id=session_id)
             latency_ms = (time.perf_counter() - started) * 1000.0
             created_at = capture(
                 api_key,
@@ -241,6 +237,10 @@ class Handler(BaseHTTPRequestHandler):
                 latency_ms=latency_ms,
             )
             capture_log(api_key, created_at, message)
+            if is_stream:
+                self.send_sse(openai_chat.stream_events(payload, text, full_response=response), done=True, request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
             return
 
         if path in ("/v1/messages", "/messages", "/v1/v1/messages"):
@@ -248,10 +248,6 @@ class Handler(BaseHTTPRequestHandler):
             text = strategy.reply(api_key, message, {"provider": "anthropic", "endpoint": "messages", "payload": payload, "session_id": session_id})
             response = anthropic_messages.response(payload, text)
             usage = response.get("usage") or {}
-            if is_stream:
-                self.send_sse(anthropic_messages.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
-            else:
-                self.send_json(response, request_id=request_id, session_id=session_id)
             latency_ms = (time.perf_counter() - started) * 1000.0
             created_at = capture(
                 api_key,
@@ -273,6 +269,10 @@ class Handler(BaseHTTPRequestHandler):
                 latency_ms=latency_ms,
             )
             capture_log(api_key, created_at, message)
+            if is_stream:
+                self.send_sse(anthropic_messages.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
             return
 
         self.send_json({"error": "not found"}, 404, request_id=request_id)

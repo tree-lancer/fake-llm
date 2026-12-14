@@ -10,7 +10,13 @@ from src.db.store import (
     list_session_turns,
     summary_stats,
 )
-from src.server.inspector import inspect_capture
+from src.server.inspector import (
+    _parse_json,
+    extract_last_user_prompt,
+    extract_reply_summary,
+    inspect_capture,
+)
+from src.server.protocol import clean_session_token
 
 
 TABS = (
@@ -58,23 +64,25 @@ def render(params=None):
 <title>What Was Sent To AI</title>
 <style>
 body{{background:#003366;color:#000;font-family:Verdana,Arial,sans-serif;font-size:12px;margin:0}}
-table{{border-collapse:collapse}}
+table{{border-collapse:collapse;table-layout:fixed;width:100%}}
+td{{vertical-align:top;overflow:hidden}}
 a{{color:#0000ee}}
 .top{{background:#c0c0c0;border-bottom:3px ridge #fff;padding:6px 8px;font-weight:bold}}
-.wrap{{width:980px;margin:12px auto;background:#dcdcdc;border:4px ridge #fff}}
+.wrap{{width:96%;max-width:1360px;min-width:760px;margin:10px auto;background:#dcdcdc;border:4px ridge #fff}}
 .bar{{background:#000080;color:#fff;padding:4px 6px;font-weight:bold}}
-.room{{height:520px;overflow:auto;background:#fff;border:2px inset #808080;margin:4px;padding:6px}}
-.msg{{border-bottom:1px dotted #999;padding:5px 3px}}
-.msg-sel{{background:#e0e8ff;border-bottom:1px dotted #000080;padding:5px 3px}}
-.meta{{color:#800000;font-weight:bold}}
-.body{{white-space:pre-wrap;font-family:"Courier New",monospace;margin-top:3px}}
-.reply{{color:#006000;margin-top:3px;white-space:pre-wrap;font-family:"Courier New",monospace}}
-.ctrl{{background:#c0c0c0;border:2px groove #fff;margin:8px;padding:6px}}
+.room{{height:600px;overflow:auto;background:#fff;border:2px inset #808080;margin:4px;padding:6px}}
+.msg{{border-bottom:1px dotted #999;padding:6px 4px;overflow-wrap:anywhere;word-break:break-word}}
+.msg-sel{{background:#e0e8ff;border-bottom:1px dotted #000080;padding:6px 4px;overflow-wrap:anywhere;word-break:break-word}}
+.meta{{color:#800000;font-weight:bold;line-height:1.4;overflow-wrap:anywhere}}
+.submeta{{color:#333;font-size:11px;margin-top:1px;overflow-wrap:anywhere}}
+.body{{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-family:"Courier New",monospace;margin-top:4px;line-height:1.35}}
+.reply{{color:#006000;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-family:"Courier New",monospace;line-height:1.35}}
+.ctrl{{background:#c0c0c0;border:2px groove #fff;margin:6px 4px;padding:6px}}
 .btn{{background:#c0c0c0;color:#000;border:2px outset #fff;padding:1px 6px;text-decoration:none;font-weight:bold;font-size:11px;display:inline-block}}
 .btn-act{{background:#dcdcdc;color:#000080;border:2px inset #808080;padding:1px 6px;text-decoration:none;font-weight:bold;font-size:11px;display:inline-block}}
-.box{{background:#f4f4f4;border:1px solid #808080;padding:5px;margin-bottom:6px}}
-.diff-add{{background:#ddffdd;color:#004400;font-family:"Courier New",monospace;white-space:pre-wrap}}
-.diff-del{{background:#ffdddd;color:#660000;font-family:"Courier New",monospace;white-space:pre-wrap}}
+.box{{background:#f4f4f4;border:1px solid #808080;padding:6px;margin-bottom:6px;overflow-wrap:anywhere;word-break:break-word}}
+.diff-add{{background:#ddffdd;color:#004400;font-family:"Courier New",monospace;white-space:pre-wrap;overflow-wrap:anywhere}}
+.diff-del{{background:#ffdddd;color:#660000;font-family:"Courier New",monospace;white-space:pre-wrap;overflow-wrap:anywhere}}
 input,select{{font-family:Verdana,Arial,sans-serif;font-size:11px;border:2px inset #808080;background:#fff;padding:1px 3px}}
 </style>
 </head>
@@ -83,13 +91,13 @@ input,select{{font-family:Verdana,Arial,sans-serif;font-size:11px;border:2px ins
 <div class="wrap">
 <div class="bar">Lobby - Stats: {stats["total_captures"]} captures | {stats["total_sessions"]} sessions | {stats["total_input_tokens"]}&rarr;{stats["total_output_tokens"]} tok | avg {stats["avg_latency_ms"]:.1f}ms</div>
 {filter_bar}
-<table width="100%" cellpadding="0" cellspacing="0">
-<tr valign="top">
-<td width="44%">
+<table cellpadding="0" cellspacing="0">
+<tr>
+<td width="38%">
 <div class="bar" style="margin:0 4px">Capture Stream ({len(rows)})</div>
 <div class="room">{items or '<div class="msg">No captures yet.</div>'}</div>
 </td>
-<td width="56%">
+<td width="62%">
 {inspector_html}
 </td>
 </tr>
@@ -101,6 +109,7 @@ input,select{{font-family:Verdana,Arial,sans-serif;font-size:11px;border:2px ins
 
 def render_filter_bar(params, stats):
     keys = list_api_keys()
+    default_key = keys[0]["name"] if keys else "local"
     key_opts = ['<option value="">All Keys</option>']
     for k in keys:
         sel = " selected" if params.get("key") == k["name"] else ""
@@ -125,13 +134,19 @@ Mode <select name="stream">
 <option value="1"{' selected' if stream_val == '1' else ''}>SSE</option>
 <option value="0"{' selected' if stream_val == '0' else ''}>JSON</option>
 </select>
-Model <input type="text" name="model" value="{model_val}" size="12">
-Session <input type="text" name="session" value="{sess_val}" size="12">
-Search <input type="text" name="q" value="{q_val}" size="14">
+Model <input type="text" name="model" value="{model_val}" size="10">
+Session <input type="text" name="session" value="{sess_val}" size="10">
+Search <input type="text" name="q" value="{q_val}" size="12">
 <input type="submit" value="Apply" class="btn">
 <a href="{html.escape(_url(params))}" class="btn">Refresh</a>
 <a href="/dashboard" class="btn">Reset</a>
 </form>
+<div style="margin-top:4px;padding-top:4px;border-top:1px dotted #808080;font-size:11px">
+<b>Quick Connect:</b>
+Claude Code: <code>ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN={html.escape(default_key)} claude</code>
+&nbsp;|&nbsp;
+Codex: <code>OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY={html.escape(default_key)} codex</code>
+</div>
 </div>"""
 
 
@@ -144,25 +159,36 @@ def render_row(row, params=None, selected=None):
     in_tok = row.get("input_tokens") or 0
     out_tok = row.get("output_tokens") or 0
     latency = row.get("latency_ms") or 0.0
-    req_id = row.get("request_id") or f'#{row.get("id", "")}'
-    sess_id = row.get("session_id") or "-"
+    raw_sess = row.get("session_id") or "-"
+    short_sess = clean_session_token(raw_sess) if raw_sess != "-" else "-"
+    short_time = (row.get("created_at") or "")[11:19] or (row.get("created_at") or "")
     inspect_href = html.escape(_url(params, id=row["id"]))
-    sess_href = html.escape(_url(params, session=sess_id, id=row["id"]))
+    sess_href = html.escape(_url(params, session=raw_sess, id=row["id"]))
     meta = (
-        f'<a href="{inspect_href}">[#{row["id"]}]</a>'
-        f'[{html.escape(row["api_key_name"] or "unknown")}]'
-        f'[{html.escape(row["created_at"])}]'
+        f'<a href="{inspect_href}">[#{row["id"]}]</a> '
+        f'[{html.escape(row["api_key_name"] or "unknown")}] '
+        f'[{html.escape(short_time)}] '
         f'[{html.escape(row["provider"])}:{html.escape(row["endpoint"])}]'
-        f'[{html.escape(model)} | {stream_label} | {in_tok}&rarr;{out_tok} tok | {latency:.1f}ms]'
-        f'[req:{html.escape(req_id)} | <a href="{sess_href}">ses:{html.escape(sess_id)}</a>]'
     )
-    snippet = pretty(row["request_body"])
-    if len(snippet) > 360:
-        snippet = snippet[:357] + "..."
-    reply_snip = pretty(row["response_body"])
-    if len(reply_snip) > 240:
-        reply_snip = reply_snip[:237] + "..."
-    return f'<div class="{cls}"><div class="meta">{meta}</div><div class="body">{html.escape(snippet)}</div><div class="reply">reply: {html.escape(reply_snip)}</div></div>'
+    submeta = (
+        f'{html.escape(model)} | {stream_label} | {in_tok}&rarr;{out_tok} tok | {latency:.1f}ms | '
+        f'<a href="{sess_href}">ses:{html.escape(short_sess)}</a>'
+    )
+    payload = _parse_json(row.get("request_body"))
+    prompt_snip = extract_last_user_prompt(payload) or pretty(row.get("request_body") or "")
+    if len(prompt_snip) > 180:
+        prompt_snip = prompt_snip[:177] + "..."
+    reply_snip = extract_reply_summary(row.get("response_body"))
+    if len(reply_snip) > 140:
+        reply_snip = reply_snip[:137] + "..."
+    return (
+        f'<div class="{cls}">'
+        f'<div class="meta">{meta}</div>'
+        f'<div class="submeta">{submeta}</div>'
+        f'<div class="body">prompt: {html.escape(prompt_snip)}</div>'
+        f'<div class="reply">reply: {html.escape(reply_snip)}</div>'
+        f'</div>'
+    )
 
 
 def render_inspector(row, tab, params):
@@ -256,10 +282,17 @@ def _render_tab_content(row, info, tab, params):
         f'<div class="box"><b>Parameters:</b> <code>{html.escape(params_str)}</code> | '
         f'<b>System:</b> {info["system_tokens"]} tok | <b>Tools:</b> {len(info["tools"])} ({info["tools_tokens"]} tok)</div>'
     ]
+    show_full = params.get("full") == "1"
     for m in info["timeline"]:
+        text = m["text"] or ""
+        if len(text) > 600 and not show_full:
+            more_href = html.escape(_url(params, id=row["id"], tab="messages", full="1"))
+            body_html = f'{html.escape(text[:600])}...\n<a href="{more_href}" class="btn" style="margin-top:4px">Expand full ({len(text)} chars)</a>'
+        else:
+            body_html = html.escape(text)
         parts.append(
             f'<div class="box"><div class="meta">[{html.escape(m["role"])} #{m["index"]}] ({m["tokens"]} tok)</div>'
-            f'<div class="body">{html.escape(m["text"])}</div></div>'
+            f'<div class="body">{body_html}</div></div>'
         )
     parts.append(
         f'<div class="box"><div class="meta">[assistant reply] (strategy: {html.escape(row.get("strategy", "hello"))})</div>'

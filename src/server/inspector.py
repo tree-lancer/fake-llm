@@ -132,6 +132,21 @@ def extract_timeline(payload):
     return items
 
 
+def extract_last_user_prompt(payload):
+    timeline = extract_timeline(payload)
+    for item in reversed(timeline):
+        if item.get("role") in ("user", "input"):
+            text = (item.get("text") or "").strip()
+            lines = [
+                ln.strip()
+                for ln in text.splitlines()
+                if ln.strip() and not ln.strip().startswith(("<system-reminder>", "</system-reminder>"))
+            ]
+            clean = lines[-1] if lines else text
+            return clean
+    return ""
+
+
 def extract_reply_summary(response_obj):
     data = _parse_json(response_obj)
     if not isinstance(data, dict):
