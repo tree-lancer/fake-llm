@@ -275,6 +275,9 @@ class StructuredRepliesTest(unittest.TestCase):
                 self.assertIsNotNone(store.find_api_key("dup"))
                 item = [k for k in store.list_api_keys() if k["name"] == "dup"][0]
                 self.assertIsNotNone(store.find_api_key(item["prefix"]))
+                auto_key = store.find_api_key("wws_cc_MrMaXTyjr9bJxYBLrtuDT28xL58HxO50x6taHb5SivU")
+                self.assertIsNotNone(auto_key)
+                self.assertEqual(auto_key["name"], "cc")
 
 
 if __name__ == "__main__":

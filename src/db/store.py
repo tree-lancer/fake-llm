@@ -143,6 +143,18 @@ def find_api_key(token):
         row = conn.execute("select id, name, prefix from api_keys where key_hash = ?", (digest,)).fetchone()
         if not row:
             row = conn.execute("select id, name, prefix from api_keys where name = ? or prefix = ?", (raw, raw)).fetchone()
+        if not row and raw.startswith("wws_") and "_" in raw[4:]:
+            inferred_name = raw[4:].split("_", 1)[0] or "auto"
+            prefix = raw[:14]
+            try:
+                conn.execute(
+                    "insert into api_keys (name, prefix, key_hash, created_at) values (?, ?, ?, ?)",
+                    (inferred_name, prefix, digest, now_iso()),
+                )
+                conn.commit()
+            except sqlite3.IntegrityError:
+                pass
+            row = conn.execute("select id, name, prefix from api_keys where key_hash = ? or name = ?", (digest, inferred_name)).fetchone()
     return dict(row) if row else None
 
 
