@@ -225,7 +225,21 @@ def connect(args):
         return setup_pi(url)
     if target == "codex":
         return setup_codex(url)
+    if target == "claude":
+        return setup_claude(url)
+    if target == "all":
+        setup_codex(url)
+        setup_pi(url)
+        setup_claude(url)
+        return 0
     print_start(url)
+    return 0
+
+
+def setup_claude(url):
+    key_name = store.ensure_default_api_key("claude")
+    root = url.rstrip("/")
+    print(f'Run Claude Code with: ANTHROPIC_BASE_URL="{root}" ANTHROPIC_AUTH_TOKEN="{key_name}" ANTHROPIC_API_KEY="{key_name}" claude')
     return 0
 
 
@@ -287,7 +301,7 @@ def main(argv=None):
     sub.add_parser("status")
     sub.add_parser("dashboard")
     conn_p = sub.add_parser("connect")
-    conn_p.add_argument("client", nargs="?", choices=["pi", "codex", "claude"])
+    conn_p.add_argument("client", nargs="?", choices=["all", "pi", "codex", "claude"])
     h = sub.add_parser("history")
     h.add_argument("--key")
     h.add_argument("--provider", choices=["openai", "anthropic"])
@@ -329,7 +343,7 @@ Commands:
   api-key rename <original-name> <new-name>
   api-key delete <name>
   dashboard
-  connect
+  connect [all|claude|codex|pi]
   help
 
 API keys are for this capture server. They are accepted by OpenAI and Anthropic compatible endpoints as bearer tokens.
