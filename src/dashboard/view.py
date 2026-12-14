@@ -141,11 +141,11 @@ Search <input type="text" name="q" value="{q_val}" size="12">
 <a href="{html.escape(_url(params))}" class="btn">Refresh</a>
 <a href="/dashboard" class="btn">Reset</a>
 </form>
-<div style="margin-top:4px;padding-top:4px;border-top:1px dotted #808080;font-size:11px">
-<b>Quick Connect:</b>
-Claude Code: <code>ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN={html.escape(default_key)} claude</code>
-&nbsp;|&nbsp;
-Codex: <code>OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY={html.escape(default_key)} codex</code>
+<div style="margin-top:4px;padding-top:4px;border-top:1px dotted #808080;font-size:11px;line-height:1.5">
+<b>Quick Connect:</b><br>
+&bull; <b>Claude Code:</b> <code>ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN={html.escape(default_key)} claude</code><br>
+&bull; <b>Codex CLI:</b> <code>OPENAI_API_KEY={html.escape(default_key)} codex -c 'model_provider="fakellm"' -c 'model_providers.fakellm={{name="FakeLLM",base_url="http://127.0.0.1:8787/v1",env_key="OPENAI_API_KEY",wire_api="responses"}}'</code><br>
+&bull; <b>Pi Agent:</b> <code>./run.sh connect pi &amp;&amp; pi --provider fakellm --model fake-model</code>
 </div>
 </div>"""
 

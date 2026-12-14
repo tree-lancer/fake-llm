@@ -25,10 +25,12 @@ def base_url(url):
 def print_start(url):
     key_name = store.ensure_default_api_key("local")
     root = url.rstrip("/")
+    v1 = base_url(root)
     print(f"Dashboard : {root}/dashboard")
-    print(f"Base URL  : {base_url(root)}  (API Key: {key_name} or any string)")
-    print(f'Claude CLI: ANTHROPIC_BASE_URL="{root}" ANTHROPIC_AUTH_TOKEN="{key_name}" ANTHROPIC_API_KEY="{key_name}" claude')
-    print(f'Codex CLI : OPENAI_BASE_URL="{base_url(root)}" OPENAI_API_KEY="{key_name}" codex')
+    print(f"Base URL  : {v1}  (API Key: {key_name} or any string)")
+    print(f'Claude CLI: ANTHROPIC_BASE_URL="{root}" ANTHROPIC_AUTH_TOKEN="{key_name}" claude')
+    print(f'Codex CLI : OPENAI_API_KEY="{key_name}" codex -c \'model_provider="fakellm"\' -c \'model_providers.fakellm={{name="FakeLLM",base_url="{v1}",env_key="OPENAI_API_KEY",wire_api="responses"}}\'')
+    print(f"Pi Agent  : ./run.sh connect pi  (adds 'fakellm' provider to ~/.pi/agent/models.json, then run: pi --provider fakellm --model fake-model)")
 
 
 def load_env():
@@ -218,7 +220,61 @@ def dashboard(args):
 def connect(args):
     load_env()
     url = URL_FILE.read_text().strip() if URL_FILE.exists() else f'http://{os.environ.get("HOST", "127.0.0.1")}:{os.environ.get("PORT", "8787")}'
+    target = getattr(args, "client", None)
+    if target == "pi":
+        return setup_pi(url)
+    if target == "codex":
+        return setup_codex(url)
     print_start(url)
+    return 0
+
+
+def setup_codex(url):
+    key_name = store.ensure_default_api_key("codex")
+    v1 = base_url(url.rstrip("/"))
+    cfg_path = Path.home() / ".codex" / "config.toml"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    text = cfg_path.read_text(encoding="utf-8", errors="replace") if cfg_path.exists() else ""
+    block = f'\n[model_providers.fakellm]\nname = "FakeLLM"\nbase_url = "{v1}"\nwire_api = "responses"\n'
+    if "[model_providers.fakellm]" not in text:
+        text = text.rstrip() + "\n" + block
+        cfg_path.write_text(text, encoding="utf-8")
+    print(f"Configured [model_providers.fakellm] in {cfg_path} (key: {key_name})")
+    print("Run Codex with: codex -c model_provider=fakellm")
+    return 0
+
+
+def setup_pi(url):
+    import re as _re
+
+    key_name = store.ensure_default_api_key("pi")
+    v1 = base_url(url.rstrip("/"))
+    models_path = Path.home() / ".pi" / "agent" / "models.json"
+    models_path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"providers": {}}
+    if models_path.exists():
+        raw = models_path.read_text(encoding="utf-8", errors="replace")
+        cleaned = _re.sub(r"^\s*//.*$", "", raw, flags=_re.MULTILINE).strip()
+        try:
+            parsed = json.loads(cleaned or "{}")
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            pass
+    providers = data.setdefault("providers", {})
+    providers["fakellm"] = {
+        "baseUrl": v1,
+        "apiKey": key_name,
+        "api": "openai-completions",
+        "models": [
+            {"id": "fake-model", "name": "FakeLLM Capture"},
+            {"id": "gpt-4o", "name": "FakeLLM GPT-4o"},
+            {"id": "claude-sonnet-4-20250514", "name": "FakeLLM Claude Sonnet"},
+        ],
+    }
+    models_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Configured 'fakellm' provider in {models_path}")
+    print("Run Pi Agent with: pi --provider fakellm --model fake-model")
     return 0
 
 
@@ -230,7 +286,8 @@ def main(argv=None):
     sub.add_parser("down")
     sub.add_parser("status")
     sub.add_parser("dashboard")
-    sub.add_parser("connect")
+    conn_p = sub.add_parser("connect")
+    conn_p.add_argument("client", nargs="?", choices=["pi", "codex", "claude"])
     h = sub.add_parser("history")
     h.add_argument("--key")
     h.add_argument("--provider", choices=["openai", "anthropic"])
