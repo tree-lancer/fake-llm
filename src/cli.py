@@ -152,7 +152,16 @@ def api_key(args):
 
 
 def history(args):
-    rows = store.history(limit=args.limit, key=args.key, provider=args.provider, contains=args.contains, since=args.since)
+    rows = store.history(
+        limit=args.limit,
+        key=args.key,
+        provider=args.provider,
+        model=args.model,
+        session_id=args.session,
+        stream=True if args.stream else None,
+        contains=args.contains,
+        since=args.since,
+    )
     text = "\n\n".join(format_history(row) for row in rows)
     if not text:
         print("No history.")
@@ -168,7 +177,16 @@ def history(args):
 
 def format_history(row):
     body = pretty(row["request_body"])
-    return f'[{row["api_key_name"]}][{row["created_at"]}]<{body}>'
+    model = row.get("model") or "fake-model"
+    stream_tag = " stream" if row.get("stream") else ""
+    in_tok = row.get("input_tokens") or 0
+    out_tok = row.get("output_tokens") or 0
+    latency = row.get("latency_ms") or 0.0
+    sess = f'[{row["session_id"]}]' if row.get("session_id") else ""
+    return (
+        f'[{row["api_key_name"]}][{row["created_at"]}][{row["provider"]}:{row["endpoint"]}]'
+        f'[{model}{stream_tag}][{in_tok}->{out_tok} tok | {latency:.1f}ms]{sess}<{body}>'
+    )
 
 
 def pretty(value):
@@ -196,6 +214,9 @@ def main(argv=None):
     h = sub.add_parser("history")
     h.add_argument("--key")
     h.add_argument("--provider", choices=["openai", "anthropic"])
+    h.add_argument("--model")
+    h.add_argument("--session")
+    h.add_argument("--stream", action="store_true")
     h.add_argument("--contains")
     h.add_argument("--since")
     h.add_argument("--limit", type=int, default=50)
@@ -225,7 +246,7 @@ Commands:
   up
   down
   status
-  history [--key name] [--provider openai|anthropic] [--contains text] [--since time] [--limit n]
+  history [--key name] [--provider openai|anthropic] [--model id] [--session id] [--stream] [--contains text] [--since time] [--limit n]
   api-key gen <name>
   api-key list
   api-key rename <original-name> <new-name>

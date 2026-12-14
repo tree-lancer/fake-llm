@@ -16,7 +16,7 @@ _wwsai_run()
   compopt +o bashdefault 2>/dev/null || true
   local cmds="up down status history api-key dashboard help completion"
   local api_cmds="gen list rename delete"
-  local history_opts="--key --provider --contains --since --limit"
+  local history_opts="--key --provider --model --session --stream --contains --since --limit"
   local provider_opts="openai anthropic"
   if [[ ${COMP_WORDS[1]:-} == api-key ]]; then
     if [[ $cword -eq 2 ]]; then

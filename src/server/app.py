@@ -1,14 +1,16 @@
 import json
 import os
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from src.dashboard.view import render
 from src.db.store import capture, find_api_key
 from src.server.anthropic import messages as anthropic_messages
 from src.server.openai import chat as openai_chat
 from src.server.openai import responses as openai_responses
+from src.server.protocol import derive_session_id, get_model, list_models, make_id
 from src.server.sse import encode
 from src.server.strategy import load_strategy
 
@@ -23,8 +25,19 @@ def bearer(headers):
     return value.strip()
 
 
+def resolve_strategy_name(headers, payload):
+    for key in ("x-reply-strategy", "X-Reply-Strategy"):
+        if headers.get(key):
+            return headers[key].strip()
+    if isinstance(payload, dict):
+        meta = payload.get("metadata")
+        if isinstance(meta, dict) and meta.get("reply_strategy"):
+            return str(meta["reply_strategy"]).strip()
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "wwsai/0.1"
+    server_version = "wwsai/0.2"
 
     def log_message(self, fmt, *args):
         return
@@ -37,54 +50,164 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self.send_json({"ok": True})
             return
+        if path == "/v1/models":
+            self.send_json(list_models())
+            return
+        if path.startswith("/v1/models/"):
+            model_id = unquote(path[len("/v1/models/") :])
+            self.send_json(get_model(model_id))
+            return
         self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
+        started = time.perf_counter()
         path = urlparse(self.path).path
         raw = self.rfile.read(int(self.headers.get("content-length", "0") or "0")).decode("utf-8", "replace")
         payload = parse_json(raw)
+        request_id = make_id("req")
         api_key = find_api_key(bearer(self.headers))
         if not api_key:
-            self.send_json({"error": {"message": "invalid api key", "type": "auth_error"}}, 401)
+            self.send_json({"error": {"message": "invalid api key", "type": "auth_error"}}, 401, request_id=request_id)
             return
-        strategy = load_strategy()
         headers = {k: v for k, v in self.headers.items()}
+        session_id = derive_session_id(payload, headers)
+        model = str(payload.get("model") or "fake-model")
+        is_stream = payload.get("stream") is True
+        strategy = load_strategy(resolve_strategy_name(headers, payload))
+
+        if path == "/v1/messages/count_tokens":
+            response = anthropic_messages.count_tokens(payload)
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            created_at = capture(
+                api_key,
+                "anthropic",
+                "messages.count_tokens",
+                "POST",
+                path,
+                headers,
+                raw,
+                response,
+                strategy.name,
+                request_id=request_id,
+                session_id=session_id,
+                model=model,
+                status_code=200,
+                stream=False,
+                input_tokens=response.get("input_tokens", 0),
+                output_tokens=0,
+                latency_ms=latency_ms,
+            )
+            capture_log(api_key, created_at, anthropic_messages.extract_message(payload))
+            self.send_json(response, request_id=request_id, session_id=session_id)
+            return
+
         if path == "/v1/responses":
             message = openai_responses.extract_message(payload)
-            text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "responses", "payload": payload})
+            text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "responses", "payload": payload, "session_id": session_id})
             response = openai_responses.response(payload, text)
-            created_at = capture(api_key, "openai", "responses", "POST", path, headers, raw, response, strategy.name)
+            usage = response.get("usage") or {}
+            if is_stream:
+                self.send_sse(openai_responses.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            created_at = capture(
+                api_key,
+                "openai",
+                "responses",
+                "POST",
+                path,
+                headers,
+                raw,
+                response,
+                strategy.name,
+                request_id=response.get("id", request_id),
+                session_id=session_id,
+                model=model,
+                status_code=200,
+                stream=is_stream,
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                latency_ms=latency_ms,
+            )
             capture_log(api_key, created_at, message)
-            if payload.get("stream") is True:
-                self.send_sse(openai_responses.stream_events(payload, text))
-                return
-            self.send_json(response)
             return
+
         if path == "/v1/chat/completions":
             message = openai_chat.extract_message(payload)
-            text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "chat.completions", "payload": payload})
+            text = strategy.reply(api_key, message, {"provider": "openai", "endpoint": "chat.completions", "payload": payload, "session_id": session_id})
             response = openai_chat.response(payload, text)
-            created_at = capture(api_key, "openai", "chat.completions", "POST", path, headers, raw, response, strategy.name)
+            usage = response.get("usage") or {}
+            if is_stream:
+                self.send_sse(openai_chat.stream_events(payload, text, full_response=response), done=True, request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            created_at = capture(
+                api_key,
+                "openai",
+                "chat.completions",
+                "POST",
+                path,
+                headers,
+                raw,
+                response,
+                strategy.name,
+                request_id=response.get("id", request_id),
+                session_id=session_id,
+                model=model,
+                status_code=200,
+                stream=is_stream,
+                input_tokens=usage.get("prompt_tokens", 0),
+                output_tokens=usage.get("completion_tokens", 0),
+                latency_ms=latency_ms,
+            )
             capture_log(api_key, created_at, message)
-            if payload.get("stream") is True:
-                self.send_sse(openai_chat.stream_events(payload, text), done=True)
-                return
-            self.send_json(response)
             return
+
         if path == "/v1/messages":
             message = anthropic_messages.extract_message(payload)
-            text = strategy.reply(api_key, message, {"provider": "anthropic", "endpoint": "messages", "payload": payload})
+            text = strategy.reply(api_key, message, {"provider": "anthropic", "endpoint": "messages", "payload": payload, "session_id": session_id})
             response = anthropic_messages.response(payload, text)
-            created_at = capture(api_key, "anthropic", "messages", "POST", path, headers, raw, response, strategy.name)
+            usage = response.get("usage") or {}
+            if is_stream:
+                self.send_sse(anthropic_messages.stream_events(payload, text, full_response=response), request_id=request_id, session_id=session_id)
+            else:
+                self.send_json(response, request_id=request_id, session_id=session_id)
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            created_at = capture(
+                api_key,
+                "anthropic",
+                "messages",
+                "POST",
+                path,
+                headers,
+                raw,
+                response,
+                strategy.name,
+                request_id=response.get("id", request_id),
+                session_id=session_id,
+                model=model,
+                status_code=200,
+                stream=is_stream,
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                latency_ms=latency_ms,
+            )
             capture_log(api_key, created_at, message)
-            self.send_json(response)
             return
-        self.send_json({"error": "not found"}, 404)
 
-    def send_json(self, obj, status=200):
+        self.send_json({"error": "not found"}, 404, request_id=request_id)
+
+    def send_json(self, obj, status=200, *, request_id=None, session_id=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("content-type", "application/json; charset=utf-8")
+        if request_id:
+            self.send_header("x-request-id", request_id)
+            self.send_header("request-id", request_id)
+        if session_id:
+            self.send_header("x-session-id", session_id)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -97,11 +220,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_sse(self, events, status=200, done=False):
+    def send_sse(self, events, status=200, done=False, *, request_id=None, session_id=None):
         self.send_response(status)
         self.send_header("content-type", "text/event-stream; charset=utf-8")
         self.send_header("cache-control", "no-cache")
         self.send_header("connection", "close")
+        if request_id:
+            self.send_header("x-request-id", request_id)
+            self.send_header("request-id", request_id)
+        if session_id:
+            self.send_header("x-session-id", session_id)
         self.end_headers()
         for event, data in events:
             self.wfile.write(encode(event, data))

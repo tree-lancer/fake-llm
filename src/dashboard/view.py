@@ -43,7 +43,20 @@ input{{font-family:Verdana,Arial,sans-serif;font-size:12px}}
 def render_row(row):
     body = pretty(row["request_body"])
     reply = pretty(row["response_body"])
-    meta = f'[{html.escape(row["api_key_name"] or "unknown")}][{html.escape(row["created_at"])}][{html.escape(row["provider"])}:{html.escape(row["endpoint"])}]'
+    model = row.get("model") or "fake-model"
+    stream_label = "SSE" if row.get("stream") else "JSON"
+    in_tok = row.get("input_tokens") or 0
+    out_tok = row.get("output_tokens") or 0
+    latency = row.get("latency_ms") or 0.0
+    req_id = row.get("request_id") or f'#{row.get("id", "")}'
+    sess_id = row.get("session_id") or "-"
+    meta = (
+        f'[{html.escape(row["api_key_name"] or "unknown")}]'
+        f'[{html.escape(row["created_at"])}]'
+        f'[{html.escape(row["provider"])}:{html.escape(row["endpoint"])}]'
+        f'[{html.escape(model)} | {stream_label} | {in_tok}&rarr;{out_tok} tok | {latency:.1f}ms]'
+        f'[req:{html.escape(req_id)} | ses:{html.escape(sess_id)}]'
+    )
     return f'<div class="msg"><div class="meta">{meta}</div><div class="body">{html.escape(body)}</div><div class="reply">reply: {html.escape(reply)}</div></div>'
 
 

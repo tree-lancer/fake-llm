@@ -41,10 +41,18 @@ def init(conn):
         );
         create table if not exists captures (
             id integer primary key autoincrement,
+            request_id text,
+            session_id text,
             api_key_id integer,
             api_key_name text,
             provider text not null,
             endpoint text not null,
+            model text not null default '',
+            status_code integer not null default 200,
+            stream integer not null default 0,
+            input_tokens integer not null default 0,
+            output_tokens integer not null default 0,
+            latency_ms real not null default 0,
             method text not null,
             path text not null,
             request_headers text not null,
@@ -56,7 +64,27 @@ def init(conn):
         );
         """
     )
+    ensure_capture_columns(conn)
     conn.commit()
+
+
+CAPTURE_MIGRATIONS = (
+    ("request_id", "text"),
+    ("session_id", "text"),
+    ("model", "text not null default ''"),
+    ("status_code", "integer not null default 200"),
+    ("stream", "integer not null default 0"),
+    ("input_tokens", "integer not null default 0"),
+    ("output_tokens", "integer not null default 0"),
+    ("latency_ms", "real not null default 0"),
+)
+
+
+def ensure_capture_columns(conn):
+    existing = {row["name"] for row in conn.execute("pragma table_info(captures)")}
+    for name, ddl in CAPTURE_MIGRATIONS:
+        if name not in existing:
+            conn.execute(f"alter table captures add column {name} {ddl}")
 
 
 def hash_key(token):
@@ -113,21 +141,49 @@ def verify_api_key(token):
     return find_api_key(token) is not None
 
 
-def capture(api_key, provider, endpoint, method, path, headers, body, response, strategy):
+def capture(
+    api_key,
+    provider,
+    endpoint,
+    method,
+    path,
+    headers,
+    body,
+    response,
+    strategy,
+    *,
+    request_id=None,
+    session_id=None,
+    model="",
+    status_code=200,
+    stream=False,
+    input_tokens=0,
+    output_tokens=0,
+    latency_ms=0.0,
+):
     created_at = now_iso()
     with connect() as conn:
         conn.execute(
             """
             insert into captures (
-                api_key_id, api_key_name, provider, endpoint, method, path,
-                request_headers, request_body, response_body, strategy, created_at
-            ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                request_id, session_id, api_key_id, api_key_name, provider, endpoint,
+                model, status_code, stream, input_tokens, output_tokens, latency_ms,
+                method, path, request_headers, request_body, response_body, strategy, created_at
+            ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                request_id,
+                session_id,
                 api_key["id"] if api_key else None,
                 api_key["name"] if api_key else "unknown",
                 provider,
                 endpoint,
+                model or "",
+                int(status_code),
+                1 if stream else 0,
+                int(input_tokens or 0),
+                int(output_tokens or 0),
+                round(float(latency_ms or 0.0), 2),
                 method,
                 path,
                 json.dumps(headers, ensure_ascii=False),
@@ -141,7 +197,7 @@ def capture(api_key, provider, endpoint, method, path, headers, body, response, 
     return created_at
 
 
-def history(limit=50, key=None, provider=None, contains=None, since=None):
+def history(limit=50, key=None, provider=None, model=None, session_id=None, stream=None, contains=None, since=None):
     where = []
     args = []
     if key:
@@ -150,9 +206,18 @@ def history(limit=50, key=None, provider=None, contains=None, since=None):
     if provider:
         where.append("provider = ?")
         args.append(provider)
+    if model:
+        where.append("model = ?")
+        args.append(model)
+    if session_id:
+        where.append("session_id = ?")
+        args.append(session_id)
+    if stream is not None:
+        where.append("stream = ?")
+        args.append(1 if stream else 0)
     if contains:
-        where.append("request_body like ?")
-        args.append(f"%{contains}%")
+        where.append("(request_body like ? or response_body like ?)")
+        args.extend([f"%{contains}%", f"%{contains}%"])
     if since:
         where.append("created_at >= ?")
         args.append(since)
