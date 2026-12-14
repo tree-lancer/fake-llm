@@ -23,8 +23,8 @@ A zero-dependency local LLM protocol microscope, transparent recording proxy, an
   - `tool_loop`: Autonomous multi-turn tool-call sandbox. Emits a schema-valid `tool_use` / `tool_calls` / `function_call` / `functionCall` on Turn 1 when tools are present, then summarizes the returned `tool_result` on Turn 2.
 - **Transparent Recording Proxy (`--proxy`)**:
   - Relays requests to real upstream OpenAI, Anthropic, or Gemini APIs, streams SSE chunks to the client in real time, and reassembles the complete response and token usage into local SQLite.
-- **1990s Retro Web Workbench**:
-  - Server-rendered classic 90s UI (`/dashboard`) with zero external JS/CSS dependencies, session turn navigation, multi-dimensional filtering, and one-click JSONL export.
+- **Built-in Web Workbench**:
+  - Server-rendered Inspector UI (`/dashboard`) with zero external JS/CSS dependencies, session turn navigation, multi-dimensional filtering, and one-click JSONL export.
 
 ---
 
@@ -150,7 +150,7 @@ Provider-specific upstream environment variables (`OPENAI_UPSTREAM_URL`, `OPENAI
 
 | Method & Path | Description |
 | :--- | :--- |
-| `GET /dashboard` | 1990s Retro Protocol Inspector Web UI |
+| `GET /dashboard` | Protocol Inspector Web UI |
 | `GET /health` | Health check (`{"ok": true}`) |
 | `GET /api/captures` | List captured requests with aggregate token/latency stats and query filters |
 | `GET /api/captures/{id}` | Full capture record, canonical inspection breakdown, context diff, and session turns |
@@ -176,7 +176,7 @@ Provider-specific upstream environment variables (`OPENAI_UPSTREAM_URL`, `OPENAI
 ├── src/
 │   ├── cli.py                  # Command-line interface & process manager
 │   ├── config/config.example   # Default environment variables (HOST, PORT, DB_PATH, REPLY_STRATEGY)
-│   ├── dashboard/view.py       # 1990s retro server-rendered Inspector UI
+│   ├── dashboard/view.py       # Server-rendered Inspector Web UI
 │   ├── db/store.py             # SQLite WAL persistence & automatic schema migration
 │   ├── reply-strategy/         # Pluggable reply strategies (hello, echo, schema_stub, tool_loop)
 │   └── server/
