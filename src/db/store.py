@@ -233,5 +233,62 @@ def export_rows(limit=200):
         return [dict(row) for row in conn.execute("select * from captures order by id desc limit ?", (limit,))]
 
 
+def get_capture(capture_id):
+    with connect() as conn:
+        row = conn.execute("select * from captures where id = ?", (int(capture_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def get_previous_session_capture(row):
+    if not row or not row.get("session_id"):
+        return None
+    with connect() as conn:
+        prev = conn.execute(
+            "select * from captures where session_id = ? and id < ? order by id desc limit 1",
+            (row["session_id"], row["id"]),
+        ).fetchone()
+    return dict(prev) if prev else None
+
+
+def list_session_turns(session_id):
+    if not session_id:
+        return []
+    with connect() as conn:
+        rows = conn.execute(
+            "select id, request_id, endpoint, model, stream, input_tokens, output_tokens, latency_ms, created_at from captures where session_id = ? order by id asc",
+            (session_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def summary_stats():
+    with connect() as conn:
+        row = conn.execute(
+            """
+            select
+                count(*) as total_captures,
+                coalesce(sum(input_tokens), 0) as total_input_tokens,
+                coalesce(sum(output_tokens), 0) as total_output_tokens,
+                coalesce(avg(latency_ms), 0.0) as avg_latency_ms,
+                count(distinct session_id) as total_sessions
+            from captures
+            """
+        ).fetchone()
+    return dict(row) if row else {
+        "total_captures": 0,
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "avg_latency_ms": 0.0,
+        "total_sessions": 0,
+    }
+
+
+def clear_captures():
+    with connect() as conn:
+        cur = conn.execute("delete from captures")
+        conn.commit()
+        return cur.rowcount
+
+
 def safe_equals(a, b):
     return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))

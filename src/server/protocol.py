@@ -92,24 +92,20 @@ def derive_session_id(payload, headers=None):
 
 
 def _conversation_seed(payload):
-    parts = []
-    for key in ("system", "instructions"):
-        if payload.get(key):
-            parts.append(json.dumps(payload[key], ensure_ascii=False, sort_keys=True))
     messages = payload.get("messages")
     if isinstance(messages, list) and messages:
         for msg in messages:
-            if isinstance(msg, dict) and msg.get("role") in ("system", "developer", "user"):
-                parts.append(json.dumps(msg, ensure_ascii=False, sort_keys=True))
-                if msg.get("role") == "user":
-                    break
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                return json.dumps(msg, ensure_ascii=False, sort_keys=True)
     inp = payload.get("input")
-    if inp and not parts:
-        if isinstance(inp, list):
-            parts.append(json.dumps(inp[0], ensure_ascii=False, sort_keys=True))
-        else:
-            parts.append(str(inp))
-    return "|".join(parts)
+    if inp:
+        if isinstance(inp, list) and inp:
+            return json.dumps(inp[0], ensure_ascii=False, sort_keys=True)
+        return str(inp)
+    for key in ("system", "instructions"):
+        if payload.get(key):
+            return json.dumps(payload[key], ensure_ascii=False, sort_keys=True)
+    return ""
 
 
 def list_models():

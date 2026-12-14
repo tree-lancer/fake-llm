@@ -184,6 +184,71 @@ class StructuredRepliesTest(unittest.TestCase):
                     server.shutdown()
                     server.server_close()
 
+    def test_inspector_and_retro_dashboard_with_context_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict("os.environ", {"DB_PATH": f"{tmp}/inspect.sqlite", "REPLY_STRATEGY": "echo"}):
+                token = store.create_api_key("dev")
+                server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                host, port = server.server_address
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    turn1_payload = {
+                        "model": "claude-sonnet-4-20250514",
+                        "system": "You are a retro assistant.",
+                        "tools": [{"name": "bash", "description": "Run shell", "input_schema": {"type": "object", "properties": {"cmd": {"type": "string"}}}}],
+                        "messages": [{"role": "user", "content": "Hello turn 1"}],
+                    }
+                    turn2_payload = {
+                        "model": "claude-sonnet-4-20250514",
+                        "system": "You are a retro assistant v2.",
+                        "tools": [
+                            {"name": "bash", "description": "Run shell", "input_schema": {"type": "object", "properties": {"cmd": {"type": "string"}}}},
+                            {"name": "read_file", "description": "Read file", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}},
+                        ],
+                        "messages": [
+                            {"role": "user", "content": "Hello turn 1"},
+                            {"role": "assistant", "content": "Hello turn 1"},
+                            {"role": "user", "content": "Follow up turn 2"},
+                        ],
+                    }
+                    for pl in (turn1_payload, turn2_payload):
+                        req = urllib.request.Request(
+                            f"http://{host}:{port}/v1/messages",
+                            data=json.dumps(pl).encode("utf-8"),
+                            headers={"x-api-key": token, "Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        urllib.request.urlopen(req, timeout=5).read()
+
+                    with urllib.request.urlopen(f"http://{host}:{port}/api/captures", timeout=5) as resp:
+                        api_list = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(api_list["stats"]["total_captures"], 2)
+                        self.assertEqual(api_list["stats"]["total_sessions"], 1)
+                        turn2_id = api_list["captures"][0]["id"]
+
+                    with urllib.request.urlopen(f"http://{host}:{port}/api/captures/{turn2_id}", timeout=5) as resp:
+                        detail = json.loads(resp.read().decode("utf-8"))
+                        insp = detail["inspection"]
+                        self.assertEqual(len(insp["system_blocks"]), 1)
+                        self.assertEqual(len(insp["tools"]), 2)
+                        self.assertEqual(len(insp["timeline"]), 3)
+                        self.assertTrue(insp["diff"]["system_changed"])
+                        self.assertEqual(insp["diff"]["added_tools"], ["read_file"])
+                        self.assertEqual(insp["diff"]["unchanged_message_count"], 1)
+                        self.assertEqual(len(insp["diff"]["added_messages"]), 2)
+                        self.assertIn("curl -X POST", insp["curl"])
+
+                    for tab in ("messages", "system", "tools", "diff", "raw"):
+                        with urllib.request.urlopen(f"http://{host}:{port}/dashboard?id={turn2_id}&tab={tab}", timeout=5) as resp:
+                            html_text = resp.read().decode("utf-8")
+                            self.assertIn("background:#003366", html_text)
+                            self.assertIn("border:4px ridge #fff", html_text)
+                            self.assertIn(f"Capture #{turn2_id}", html_text)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

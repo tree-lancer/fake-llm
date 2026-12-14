@@ -3,11 +3,21 @@ import os
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from src.dashboard.view import render
-from src.db.store import capture, find_api_key
+from src.db.store import (
+    capture,
+    clear_captures,
+    find_api_key,
+    get_capture,
+    get_previous_session_capture,
+    history,
+    list_session_turns,
+    summary_stats,
+)
 from src.server.anthropic import messages as anthropic_messages
+from src.server.inspector import inspect_capture
 from src.server.openai import chat as openai_chat
 from src.server.openai import responses as openai_responses
 from src.server.protocol import derive_session_id, get_model, list_models, make_id
@@ -43,12 +53,44 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = {k: v[0] for k, v in parse_qs(parsed.query).items() if v}
         if path in ("/", "/dashboard"):
-            self.send_html(render())
+            self.send_html(render(query))
             return
         if path == "/health":
             self.send_json({"ok": True})
+            return
+        if path == "/api/captures":
+            rows = history(
+                limit=int(query.get("limit", "100")),
+                key=query.get("key"),
+                provider=query.get("provider"),
+                model=query.get("model"),
+                session_id=query.get("session"),
+                stream=(query["stream"] == "1") if "stream" in query else None,
+                contains=query.get("q"),
+            )
+            self.send_json({"stats": summary_stats(), "captures": rows})
+            return
+        if path.startswith("/api/captures/"):
+            cid = path[len("/api/captures/") :].strip("/")
+            if not cid.isdigit():
+                self.send_json({"error": "invalid capture id"}, 400)
+                return
+            row = get_capture(int(cid))
+            if not row:
+                self.send_json({"error": "not found"}, 404)
+                return
+            prev = get_previous_session_capture(row)
+            self.send_json(
+                {
+                    "capture": row,
+                    "inspection": inspect_capture(row, prev),
+                    "session_turns": list_session_turns(row.get("session_id")),
+                }
+            )
             return
         if path == "/v1/models":
             self.send_json(list_models())
@@ -56,6 +98,14 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/v1/models/"):
             model_id = unquote(path[len("/v1/models/") :])
             self.send_json(get_model(model_id))
+            return
+        self.send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path == "/api/captures":
+            deleted = clear_captures()
+            self.send_json({"deleted": deleted})
             return
         self.send_json({"error": "not found"}, 404)
 
