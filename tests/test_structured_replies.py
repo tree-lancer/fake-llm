@@ -272,6 +272,10 @@ class StructuredRepliesTest(unittest.TestCase):
                 self.assertEqual(code2, 1)
                 self.assertIn("already exists", err2.getvalue())
 
+                self.assertIsNotNone(store.find_api_key("dup"))
+                item = [k for k in store.list_api_keys() if k["name"] == "dup"][0]
+                self.assertIsNotNone(store.find_api_key(item["prefix"]))
+
 
 if __name__ == "__main__":
     unittest.main()

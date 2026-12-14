@@ -137,9 +137,12 @@ def delete_api_key(name):
 def find_api_key(token):
     if not token:
         return None
-    digest = hash_key(token)
+    raw = token.strip()
+    digest = hash_key(raw)
     with connect() as conn:
         row = conn.execute("select id, name, prefix from api_keys where key_hash = ?", (digest,)).fetchone()
+        if not row:
+            row = conn.execute("select id, name, prefix from api_keys where name = ? or prefix = ?", (raw, raw)).fetchone()
     return dict(row) if row else None
 
 

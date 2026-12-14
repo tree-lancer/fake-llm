@@ -26,13 +26,35 @@ from src.server.strategy import load_strategy
 
 
 def bearer(headers):
-    api_key = headers.get("x-api-key") or headers.get("X-Api-Key")
-    if api_key:
-        return api_key.strip()
+    candidates = []
+    for k in ("x-api-key", "X-Api-Key", "x-goog-api-key", "X-Goog-Api-Key"):
+        if headers.get(k):
+            candidates.append(headers[k].strip())
     value = headers.get("authorization") or headers.get("Authorization") or ""
-    if value.lower().startswith("bearer "):
-        return value[7:].strip()
-    return value.strip()
+    if value:
+        if value.lower().startswith("bearer "):
+            candidates.append(value[7:].strip())
+        else:
+            candidates.append(value.strip())
+    return candidates[0] if candidates else ""
+
+
+def resolve_api_key(headers):
+    candidates = []
+    for k in ("x-api-key", "X-Api-Key", "x-goog-api-key", "X-Goog-Api-Key"):
+        if headers.get(k):
+            candidates.append(headers[k].strip())
+    value = headers.get("authorization") or headers.get("Authorization") or ""
+    if value:
+        if value.lower().startswith("bearer "):
+            candidates.append(value[7:].strip())
+        else:
+            candidates.append(value.strip())
+    for tok in candidates:
+        found = find_api_key(tok)
+        if found:
+            return found
+    return None
 
 
 def resolve_strategy_name(headers, payload):
@@ -117,7 +139,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("content-length", "0") or "0")).decode("utf-8", "replace")
         payload = parse_json(raw)
         request_id = make_id("req")
-        api_key = find_api_key(bearer(self.headers))
+        api_key = resolve_api_key(self.headers)
         if not api_key:
             self.send_json({"error": {"message": "invalid api key", "type": "auth_error"}}, 401, request_id=request_id)
             return
